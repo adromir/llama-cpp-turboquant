@@ -97,7 +97,6 @@ static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, con
 #include "../../rocmfp4/rocmfp4_hip_codebook.cuh"
 #include "../../rocmfp4/rocmfp4_hip_scale.cuh"
 #include "../../rocmfpx/rocmfpx_hip_codebook.cuh"
-
 // b (0-255) in all 4 bytes
 static __device__ __forceinline__ uint32_t ggml_cuda_bcast_u8(const uint32_t b) {
 #if defined(GGML_USE_HIP)
