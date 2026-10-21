@@ -1097,11 +1097,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                 }
             }
 
-            __syncthreads();
+            ggml_cuda_syncthreads_lds();
 
             vec_dot(tile_x, tile_y, sum_gate, 0);
 
-            __syncthreads();
+            ggml_cuda_syncthreads_lds();
 
             {
                 const int * by0 = y + ncols_y * ((kb0 * qk / ne_block) * sz + sz);
@@ -1113,11 +1113,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
                 }
             }
 
-            __syncthreads();
+            ggml_cuda_syncthreads_lds();
 
             vec_dot(tile_x, tile_y, sum_gate, MMQ_TILE_NE_K);
 
-            __syncthreads();
+            ggml_cuda_syncthreads_lds();
         }
 
         // GLU epilogue: out = glu(gate, up), elementwise per thread-owned slot.
