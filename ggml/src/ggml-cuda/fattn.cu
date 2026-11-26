@@ -3329,6 +3329,10 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         if (!ggml_cuda_fattn_turbo56_pair_supported(K->type, V->type)) {
             return BEST_FATTN_KERNEL_NONE;
         }
+        if ((!is_turbo(K->type) && !is_turbo56(K->type) && K->ne[0] % ggml_blck_size(K->type) != 0) ||
+            (!is_turbo(V->type) && !is_turbo56(V->type) && V->ne[0] % ggml_blck_size(V->type) != 0)) {
+            return BEST_FATTN_KERNEL_NONE;
+        }
     }
 
     if (mask && mask->ne[2] != 1) {
