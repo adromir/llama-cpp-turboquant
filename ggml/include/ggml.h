@@ -448,6 +448,7 @@ extern "C" {
         GGML_TYPE_Q6_CR   = 50, // Q6_K blocks of a ConvRot-rotated tensor
         GGML_TYPE_TURBO5_0 = 51, // TurboQuant 5-bit KV cache: WHT + 5-bit PolarQuant (runtime-only KV type)
         GGML_TYPE_TURBO6_0 = 52, // TurboQuant 6-bit KV cache: WHT + 6-bit PolarQuant (runtime-only KV type)
+        GGML_TYPE_TQ3_4S  = 53, // TQ3_1S indices, 6-bit half-block scales under one fp16 scale, block_size=128
         GGML_TYPE_Q4_0_ROCMFP4      = 100, // ROCmFP4 experimental UE4M3 scales + packed AMD FP4 blocks
         GGML_TYPE_Q4_0_ROCMFP4_FAST = 101, // ROCmFP4 single-scale speed layout
         GGML_TYPE_Q6_0_ROCMFPX      = 102, // ROCmFPx experimental 6-bit UE4M3-scale reference layout
