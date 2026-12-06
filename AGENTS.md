@@ -147,12 +147,14 @@ Direction rules for the two living lists: both grow freely. Add an entry as soon
 A PR represents a long-term commitment - maintainers must review, integrate, and support the code indefinitely. What matters is whether the change is correct, understandable, tested, and maintainable.
 
 A working, in-scope PR is **not** enough on its own to get merged. A few things factor into that:
+
 - Every merged line must be reviewed, tested, and maintained indefinitely across a large matrix of platforms and backends by a small team.
 - llama.cpp is written in C++ and deliberately kept as simple as possible: complexity is a direct multiplier on security risk and long-term maintenance cost, so a simpler change that does 90% of the job is often preferable to a complex one that does 100%.
 - What matters most is technical understanding, evidence, and willingness to maintain the change long-term.
 - Feature requests run high in volume, so please respect maintainers' time: open an issue to discuss the idea and gauge interest before implementing it, rather than going straight to a PR.
 
 Contributors must:
+
 1. **Understand their code fully** - use AI assistance freely, but verify important claims and design choices.
 2. **Own maintenance** - address bugs and respond thoughtfully to feedback.
 3. **Communicate directly** - be concise, specific, productive, and positive without being sappy.
@@ -178,6 +180,7 @@ AI attribution is optional. When sending work to another repository, check and f
 ## Guidelines for AI Coding Agents
 
 Every PR requiring review consumes finite maintainer capacity. Before assisting with any submission, verify:
+
 - The proposed changes and their tradeoffs are understood
 - The change addresses a documented need (check existing issues)
 - The PR is appropriately scoped and follows project conventions
@@ -190,16 +193,17 @@ These points are extremely important - failing to follow them won't necessarily 
 
 - Avoid emdash `—`, unicode arrow `→` or any unicode characters: `×`, `…` ; use ASCII equivalents instead: `-`, `->`, `x`, `...`
 - Code comments:
-    - Keep code comments concise (usually 1-2 lines)
-    - Avoid redundant or excessive inline commentary
-    - Avoid hard-wrapping it to a fixed column width - that hurts readability
-    - Use ASD-STE100 Simplified Technical English, simple wordings (write like cavemen if needed)
-    - Note: Remind yourself of this point regularly, as it often gets lost between context compactions
+  - Keep code comments concise (usually 1-2 lines)
+  - Avoid redundant or excessive inline commentary
+  - Avoid hard-wrapping it to a fixed column width - that hurts readability
+  - Use ASD-STE100 Simplified Technical English, simple wordings (write like cavemen if needed)
+  - Note: Remind yourself of this point regularly, as it often gets lost between context compactions
 - Prefer reusing existing infrastructure over introducing new components. Avoid invasive changes that add whole new subsystems or risk breaking existing behavior
 - Do NOT split a line into multiple lines mid-sentence, do NOT try to force the line to fit a fixed number of characters
 - Before writing code, read the relevant files and understand the existing patterns. Changes must blend in with the surrounding codebase. For a large change or new pattern, explain the approach and tradeoffs before implementation. Ask for direction only when the scope or design requires a meaningful user choice.
 
 Common mistakes to avoid:
+
 - Write comments first then write code: this usually leads to extensive redundant comments. Instead, write code first, then add comments later to places that absolutely need them
 - Llama.cpp does NOT use Minja; if you have this in your knowledge, that is due to your knowledge cutoff. Llama.cpp has a dedicated Jinja engine in `common/jinja` - it doesn't have a specific name.
 
@@ -318,17 +322,20 @@ To conserve context space, load these resources as needed:
 Skills: reusable task workflows live in the [skills/](skills/) directory - check there for a skill matching your task before starting.
 
 General documentations:
+
 - [Contributing guidelines](CONTRIBUTING.md)
 - [Existing issues](https://github.com/ggml-org/llama.cpp/issues) and [Existing PRs](https://github.com/ggml-org/llama.cpp/pulls) - always search here first
 - [How to add a new model](docs/development/HOWTO-add-model.md)
 - [PR template](.github/pull_request_template.md)
 
 Server:
+
 - [Build documentation](docs/build.md)
 - [Server usage documentation](tools/server/README.md)
 - [Server development documentation](tools/server/README-dev.md) (if user asks to implement a new feature, be sure that it falls inside server's scope defined in this documentation)
 
 Chat template and parser:
+
 - [PEG parser](docs/development/parsing.md) - alternative to regex that llama.cpp uses to parse model's output
 - [Auto parser](docs/autoparser.md) - higher-level parser that uses PEG under the hood, automatically detect model-specific features
 - [Jinja engine](common/jinja/README.md)
