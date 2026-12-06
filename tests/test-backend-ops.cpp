@@ -53,6 +53,9 @@
 
 static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float max = 1.0f) {
     size_t nels = ggml_nelements(tensor);
+    if (nels == 0) {
+        return;
+    }
     std::vector<float> data(nels);
     {
         // parallel initialization
