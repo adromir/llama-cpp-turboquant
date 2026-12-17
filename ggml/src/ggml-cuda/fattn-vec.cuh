@@ -566,10 +566,8 @@ static __global__ void flash_attn_ext_vec(
             }
 
             // Sparse V: skip V dequant if all attention weights for this position are negligible.
-            // Compiled out for unquantized V (f16/bf16/turbo): at short decode depth the
-            // threshold almost never fires, so the branch is pure overhead and regresses
-            // plain f16/f16 TG vs upstream. Keep for quantized V only.
-            if constexpr (!V_is_unquantized) {
+            // Compiled out for plain f16/bf16 V where loads are cheap; enabled for quantized and turbo V.
+            if constexpr (!V_is_unquantized || V_is_turbo) {
                 bool dominated = true;
 #pragma unroll
                 for (int j = 0; j < ncols; ++j) {
@@ -612,8 +610,8 @@ static __global__ void flash_attn_ext_vec(
                 }
             }
 
-            // Sparse V: quantized V only — see half2 path comment above.
-            if constexpr (!V_is_unquantized) {
+            // Sparse V: quantized and turbo V only - see half2 path comment above.
+            if constexpr (!V_is_unquantized || V_is_turbo) {
                 bool dominated = true;
 #pragma unroll
                 for (int j = 0; j < ncols; ++j) {

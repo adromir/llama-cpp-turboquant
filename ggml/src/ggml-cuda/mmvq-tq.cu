@@ -1946,6 +1946,51 @@ static const block_q8_1 * tq_prerotate_q8_1_cached(ggml_backend_cuda_context & c
     return dst;
 }
 
+static const float * tq_prerotate_activation_cached(ggml_backend_cuda_context & ctx,
+                                                    const ggml_tensor * src1,
+                                                    const float * src1_d,
+                                                    int n_act_elements,
+                                                    ggml_cuda_pool_alloc<float> & fallback) {
+    cudaStream_t stream   = ctx.stream();
+    const int    n_blocks = n_act_elements / 32;
+    const size_t bytes    = (size_t) n_act_elements * sizeof(float);
+
+    static const bool disabled = getenv("GGML_TQ_ROTCACHE") != nullptr && atoi(getenv("GGML_TQ_ROTCACHE")) == 0;
+
+    auto & rc = ctx.tq_rot_cache;
+    const bool cacheable = !disabled && ctx.curr_stream_no == 0 && bytes <= (1u << 20);
+
+    if (cacheable && rc.epoch == ctx.graph_epoch && rc.src1 == src1 && rc.data == src1->data &&
+        rc.size == bytes && rc.dev == ctx.device) {
+        return (const float *) rc.ptr;
+    }
+
+    float * dst = nullptr;
+    if (cacheable) {
+        if (rc.dev != ctx.device || rc.cap < bytes) {
+            if (rc.ptr != nullptr) {
+                rc.retired.push_back({ rc.ptr, rc.cap, rc.dev });
+            }
+            CUDA_CHECK(ggml_cuda_device_malloc((void **) &rc.ptr, bytes, ctx.device));
+            rc.cap = bytes;
+            rc.dev = ctx.device;
+        }
+        dst      = (float *) rc.ptr;
+        rc.src1  = src1;
+        rc.data  = src1->data;
+        rc.epoch = ctx.graph_epoch;
+        rc.size  = bytes;
+    } else {
+        dst = fallback.alloc(n_act_elements);
+    }
+
+    const int  wpb = 4;
+    const dim3 pblock(32, wpb);
+    const dim3 pgrid((n_blocks + wpb - 1) / wpb);
+    tq_prerotate_activation<<<pgrid, pblock, 0, stream>>>(src1_d, dst, n_act_elements);
+    return dst;
+}
+
 // GGML_TQ_LPR debug knob. Only 2/4/8/16/32 have a kernel instantiation, so any other value
 // sizes the grid for one lanes-per-row but launches the 32-lane kernel and leaves rows unwritten.
 static int tq_lpr_env() {
@@ -2124,50 +2169,44 @@ void ggml_cuda_mul_mat_id_tq(ggml_backend_cuda_context & ctx,
         #undef TQ_LAUNCH_MOE_T
         #undef TQ_MOE_ARGS
     } else {
-        // Pre-rotate activations to float (WHT), contiguous [ncols_x, nchannels_y, n_tokens].
-        ggml_cuda_pool_alloc<float> act_buf(ctx.pool(id), n_act_elements);
-        {
-            const int n_blocks = n_act_elements / 32;
-            const int wpb = 4;
-            const dim3 pblock(32, wpb);
-            const dim3 pgrid((n_blocks + wpb - 1) / wpb);
-            tq_prerotate_activation<<<pgrid, pblock, 0, stream>>>(src1_d, act_buf.get(), n_act_elements);
-        }
+        // Pre-rotate activations to float (WHT), cached per graph epoch when src1 is reused (e.g. gate/up).
+        ggml_cuda_pool_alloc<float> act_fallback(ctx.pool(id));
+        const float * act_ptr = tq_prerotate_activation_cached(ctx, src1, src1_d, n_act_elements, act_fallback);
         const int64_t stride_channel_y = ncols_x;                                // float elems to next y-channel
         const int64_t stride_sample_y  = (int64_t) nchannels_y * ncols_x;        // float elems to next token
         if (src0->type == GGML_TYPE_TQ3_4S) {
             if (expert_tab) {
                 mul_mat_tq3_1s_moe<true, GGML_TYPE_TQ3_4S><<<grid, block, 0, stream>>>(
-                    (const void *) expert_tab, act_buf.get(), dst_d, ids_d, ncols_x, nrows_x,
+                    (const void *) expert_tab, act_ptr, dst_d, ids_d, ncols_x, nrows_x,
                     nb_expert, ids_stride, nchannels_y, stride_channel_y, stride_sample_y,
                     stride_channel_dst, stride_sample_dst);
             } else {
                 mul_mat_tq3_1s_moe<false, GGML_TYPE_TQ3_4S><<<grid, block, 0, stream>>>(
-                    src0->data, act_buf.get(), dst_d, ids_d, ncols_x, nrows_x,
+                    src0->data, act_ptr, dst_d, ids_d, ncols_x, nrows_x,
                     nb_expert, ids_stride, nchannels_y, stride_channel_y, stride_sample_y,
                     stride_channel_dst, stride_sample_dst);
             }
         } else if (src0->type == GGML_TYPE_TQ3_1S) {
             if (expert_tab) {
                 mul_mat_tq3_1s_moe<true><<<grid, block, 0, stream>>>(
-                    (const void *) expert_tab, act_buf.get(), dst_d, ids_d, ncols_x, nrows_x,
+                    (const void *) expert_tab, act_ptr, dst_d, ids_d, ncols_x, nrows_x,
                     nb_expert, ids_stride, nchannels_y, stride_channel_y, stride_sample_y,
                     stride_channel_dst, stride_sample_dst);
             } else {
                 mul_mat_tq3_1s_moe<false><<<grid, block, 0, stream>>>(
-                    src0->data, act_buf.get(), dst_d, ids_d, ncols_x, nrows_x,
+                    src0->data, act_ptr, dst_d, ids_d, ncols_x, nrows_x,
                     nb_expert, ids_stride, nchannels_y, stride_channel_y, stride_sample_y,
                     stride_channel_dst, stride_sample_dst);
             }
         } else {
             if (expert_tab) {
                 mul_mat_tq4_1s_scalar_moe<true><<<grid, block, 0, stream>>>(
-                    (const void *) expert_tab, act_buf.get(), dst_d, ids_d, ncols_x, nrows_x,
+                    (const void *) expert_tab, act_ptr, dst_d, ids_d, ncols_x, nrows_x,
                     nb_expert, ids_stride, nchannels_y, stride_channel_y, stride_sample_y,
                     stride_channel_dst, stride_sample_dst);
             } else {
                 mul_mat_tq4_1s_scalar_moe<false><<<grid, block, 0, stream>>>(
-                    src0->data, act_buf.get(), dst_d, ids_d, ncols_x, nrows_x,
+                    src0->data, act_ptr, dst_d, ids_d, ncols_x, nrows_x,
                     nb_expert, ids_stride, nchannels_y, stride_channel_y, stride_sample_y,
                     stride_channel_dst, stride_sample_dst);
             }
@@ -2206,16 +2245,8 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
 
     if (use_dp4a) {
         // int8 dp4a path: TQ4_1S, and TQ3_1S on HIP
-        const int n_total_blocks = n_total_elements / 32;
-        ggml_cuda_pool_alloc<block_q8_1> q8_1_buf(ctx.pool(id), n_total_blocks);
-
-        // Phase 1: Pre-rotate all tokens → q8_1
-        {
-            const int wpb = 4;
-            const dim3 block(32, wpb);
-            const dim3 grid((n_total_blocks + wpb - 1) / wpb);
-            tq_prerotate_q8_1<<<grid, block, 0, stream>>>(src1_d, q8_1_buf.get(), n_total_elements);
-        }
+        ggml_cuda_pool_alloc<block_q8_1> q8_1_fallback(ctx.pool(id));
+        const block_q8_1 * q8_1_ptr = tq_prerotate_q8_1_cached(ctx, src1, src1_d, n_total_elements, q8_1_fallback);
 
         // Phase 2: dispatch based on ncols_dst
         const int stride_col_y   = ncols_x / 32;  // q8_1 blocks per column
@@ -2223,11 +2254,11 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
 
         #define TQ_LAUNCH_DENSE_DP4A(N) do {                                                           \
             if (src0->type == GGML_TYPE_TQ3_1S) {                                                      \
-                launch_tq3_1s_dp4a_multi<N>(src0_d, q8_1_buf.get(), dst_d, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream);              \
+                launch_tq3_1s_dp4a_multi<N>(src0_d, q8_1_ptr, dst_d, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream);              \
             } else if (src0->type == GGML_TYPE_TQ3_4S) {                                               \
-                launch_tq3_1s_dp4a_multi<N, GGML_TYPE_TQ3_4S>(src0_d, q8_1_buf.get(), dst_d, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); \
+                launch_tq3_1s_dp4a_multi<N, GGML_TYPE_TQ3_4S>(src0_d, q8_1_ptr, dst_d, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); \
             } else {                                                                                   \
-                launch_tq4_1s_multi<N>(src0_d, q8_1_buf.get(), dst_d, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream);                   \
+                launch_tq4_1s_multi<N>(src0_d, q8_1_ptr, dst_d, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream);                   \
             }                                                                                          \
         } while (0)
         if (ncols_dst <= 8) {
@@ -2260,7 +2291,7 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
             {
                 for (int j = 0; j < ncols_dst; j += 8) {
                     const int batch = min(8, ncols_dst - j);
-                    const block_q8_1 * q8_j = q8_1_buf.get() + j * stride_col_y;
+                    const block_q8_1 * q8_j = q8_1_ptr + j * stride_col_y;
                     float * dst_j = dst_d + j * nrows_x;
                     switch (batch) {
                         case 1: launch_tq4_1s_multi<1>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
@@ -2278,15 +2309,8 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
     } else {
         // Scalar float path, where tq_use_dp4a returns false.
         // float, not half: see the comment on tq_prerotate_activation for why.
-        ggml_cuda_pool_alloc<float> act_buf(ctx.pool(id), n_total_elements);
-
-        {
-            const int n_total_blocks = n_total_elements / 32;
-            const int wpb = 4;
-            const dim3 block(32, wpb);
-            const dim3 grid((n_total_blocks + wpb - 1) / wpb);
-            tq_prerotate_activation<<<grid, block, 0, stream>>>(src1_d, act_buf.get(), n_total_elements);
-        }
+        ggml_cuda_pool_alloc<float> act_fallback(ctx.pool(id));
+        const float * act_ptr = tq_prerotate_activation_cached(ctx, src1, src1_d, n_total_elements, act_fallback);
 
         const int stride_col_y   = ncols_x;  // float elements per column
         const int stride_col_dst = nrows_x;
@@ -2300,30 +2324,30 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
 
         if (ncols_dst <= 8) {
             switch (ncols_dst) {
-                case 1: LAUNCH_SCALAR(1, src0_d, act_buf.get(), dst_d); break;
-                case 2: LAUNCH_SCALAR(2, src0_d, act_buf.get(), dst_d); break;
-                case 3: LAUNCH_SCALAR(3, src0_d, act_buf.get(), dst_d); break;
-                case 4: LAUNCH_SCALAR(4, src0_d, act_buf.get(), dst_d); break;
-                case 5: LAUNCH_SCALAR(5, src0_d, act_buf.get(), dst_d); break;
-                case 6: LAUNCH_SCALAR(6, src0_d, act_buf.get(), dst_d); break;
-                case 7: LAUNCH_SCALAR(7, src0_d, act_buf.get(), dst_d); break;
-                case 8: LAUNCH_SCALAR(8, src0_d, act_buf.get(), dst_d); break;
+                case 1: LAUNCH_SCALAR(1, src0_d, act_ptr, dst_d); break;
+                case 2: LAUNCH_SCALAR(2, src0_d, act_ptr, dst_d); break;
+                case 3: LAUNCH_SCALAR(3, src0_d, act_ptr, dst_d); break;
+                case 4: LAUNCH_SCALAR(4, src0_d, act_ptr, dst_d); break;
+                case 5: LAUNCH_SCALAR(5, src0_d, act_ptr, dst_d); break;
+                case 6: LAUNCH_SCALAR(6, src0_d, act_ptr, dst_d); break;
+                case 7: LAUNCH_SCALAR(7, src0_d, act_ptr, dst_d); break;
+                case 8: LAUNCH_SCALAR(8, src0_d, act_ptr, dst_d); break;
             }
         } else {
 #if defined(GGML_CUDA_USE_WMMA)
             if (fp16_mma_hardware_available(cc)) {
                 // Large prefill: Fused Tensor Core (WMMA) path
                 if (is_tq4) {
-                    launch_tq4_1s_wmma(src0_d, act_buf.get(), dst_d, ncols_x, nrows_x, ncols_dst, ncols_x, nrows_x, stream);
+                    launch_tq4_1s_wmma(src0_d, act_ptr, dst_d, ncols_x, nrows_x, ncols_dst, ncols_x, nrows_x, stream);
                 } else {
-                    launch_tq3_1s_wmma(src0_d, act_buf.get(), dst_d, ncols_x, nrows_x, ncols_dst, ncols_x, nrows_x, stream);
+                    launch_tq3_1s_wmma(src0_d, act_ptr, dst_d, ncols_x, nrows_x, ncols_dst, ncols_x, nrows_x, stream);
                 }
             } else
 #endif
             {
                 for (int j = 0; j < ncols_dst; j += 8) {
                     const int batch = min(8, ncols_dst - j);
-                    const float * act_j = act_buf.get() + j * ncols_x;
+                    const float * act_j = act_ptr + j * ncols_x;
                     float * dst_j = dst_d + j * nrows_x;
                     switch (batch) {
                         case 1: LAUNCH_SCALAR(1, src0_d, act_j, dst_j); break;

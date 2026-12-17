@@ -10,6 +10,7 @@
 #include "ngram-map.h"
 #include "ngram-mod.h"
 #include "sampling.h"
+#include "speculative-adaptive.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1015,6 +1016,14 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     // ref: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf
     int32_t swa_bound = 0;
 
+    // Adaptive draft depth (--spec-draft-adaptive)
+    bool adaptive = false;
+    std::vector<common_speculative_adaptive> adaptive_ctrl;
+
+    int32_t adaptive_n_min() const {
+        return params.n_min_adaptive > 0 ? params.n_min_adaptive : (params.n_min > 0 ? params.n_min : 3);
+    }
+
     common_speculative_impl_draft_dflash(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl_draft_dflash(params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH)
     {
@@ -1100,6 +1109,16 @@ protected:
             this->params.n_min = std::min(this->params.n_min, n_draft_max);
         }
         this->n_max = this->params.n_max;
+
+        adaptive = this->params.adaptive;
+        if (adaptive) {
+            adaptive_ctrl.assign(n_seq, common_speculative_adaptive());
+            for (uint32_t s = 0; s < n_seq; ++s) {
+                adaptive_ctrl[s].reset(this->params.n_max, adaptive_n_min(), this->params.n_start);
+            }
+            LOG_INF("%s: adaptive draft depth enabled (n_min=%d, n_max=%d, n_start=%d)\n",
+                    __func__, adaptive_n_min(), this->params.n_max, this->params.n_start);
+        }
 
         batch        = common_batch(ctx_dft);
         batch_inject = common_batch(ctx_dft);
@@ -1191,6 +1210,10 @@ public:
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return;
+        }
+
+        if (adaptive) {
+            adaptive_ctrl[seq_id].reset(this->params.n_max, adaptive_n_min(), this->params.n_start);
         }
 
         const int32_t N = (int32_t) prompt.size();
@@ -1348,7 +1371,7 @@ public:
 
             const int32_t n = (int32_t) dp.pos0;
 
-            const int32_t n_draft = params.n_max;
+            const int32_t n_draft = adaptive ? adaptive_ctrl[seq_id].n_cur : params.n_max;
             const int32_t n_block_tokens = n_draft + 1;
             i_block_beg[seq_id] = batch.size();
             n_block    [seq_id] = n_block_tokens;
@@ -1404,14 +1427,16 @@ public:
                 result.push_back(id);
             }
 
-            if (result.size() < (size_t) params.n_min) {
+            if (!adaptive && result.size() < (size_t) params.n_min) {
                 result.clear();
             }
         }
     }
 
-    void accept(llama_seq_id /*seq_id*/, uint16_t /*n_accepted*/, bool /*is_other*/) override {
-        // noop
+    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
+        if (adaptive && seq_id >= 0 && seq_id < (llama_seq_id) n_seq && (!is_other || n_accepted >= adaptive_ctrl[seq_id].n_cur)) {
+            adaptive_ctrl[seq_id].update(n_accepted, params.n_max, adaptive_n_min());
+        }
     }
 };
 
@@ -1558,7 +1583,7 @@ public:
 
             const int32_t n = (int32_t) dp.pos0;
 
-            const int32_t n_draft = params.n_max;
+            const int32_t n_draft = adaptive ? adaptive_ctrl[seq_id].n_cur : params.n_max;
             const int32_t n_block_tokens = n_draft + (sample_from_anchor ? 0 : 1);
 
             // all blocks share one decode: a block that does not fit in the draft context fails every sequence's draft
@@ -1737,7 +1762,7 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
 
             const int32_t n = (int32_t) dp.pos0;
 
-            const int32_t n_draft = params.n_max;
+            const int32_t n_draft = adaptive ? adaptive_ctrl[seq_id].n_cur : params.n_max;
             const int32_t n_block_tokens = n_draft + 1;
             i_block_beg[seq_id] = batch.size();
             n_block    [seq_id] = n_block_tokens;
@@ -1836,7 +1861,7 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
                 result.push_back((llama_token) row[predecessor]);
             }
 
-            if (result.size() < (size_t) params.n_min) {
+            if (!adaptive && result.size() < (size_t) params.n_min) {
                 result.clear();
                 if (sample) {
                     dp.result_q->clear();
