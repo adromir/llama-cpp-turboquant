@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
 #pragma once
 
 #include "common.cuh"

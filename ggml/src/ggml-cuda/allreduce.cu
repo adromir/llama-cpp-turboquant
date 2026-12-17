@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-math.cuh"
 #include "allreduce.cuh"
 
 #if !defined(GGML_USE_MUSA)
@@ -11,11 +13,12 @@
 #include <limits>
 
 // ---------------------------------------------------------------------------
-// CUDA AllReduce for tensor-parallel inference across two GPUs.
+// AllReduce for tensor-parallel inference across two GPUs (CUDA or
+// ROCm/HIP).
 //
-// Provides an in-place sum reduction over matching tensors on two CUDA
-// devices in the same process.  Used by the tensor-split path alongside
-// NCCL; targets setups without NVLink, where data is exchanged between the
+// Provides an in-place sum reduction over matching tensors on two GPUs
+// in the same process.  Used by the tensor-split path alongside NCCL;
+// targets setups without NVLink/xGMI, where data is exchanged between the
 // GPUs by staging it through pinned host memory over PCIe.
 //
 // Two reduction strategies are selected per call by tensor size:
@@ -161,13 +164,14 @@ static __global__ void ggml_cuda_ar_kernel(
         __threadfence_system(); // make our signal visible system-wide
 
         while (ggml_cuda_ar_signal_get(other_slot) != token) {
-#if defined(GGML_USE_HIP)
-            __builtin_amdgcn_s_sleep(1);
+#ifdef GGML_USE_HIP
+            // Equals ~100ns at 2500 MHz (sleeps for n * [1,64] clock cycles)
+            __builtin_amdgcn_s_sleep(4);
 #elif __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
             __nanosleep(100);
 #else
             NO_DEVICE_CODE;
-#endif // __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
+#endif // GGML_USE_HIP
         }
     }
 
@@ -282,7 +286,7 @@ struct ggml_cuda_ar_host_mapping {
         }
         rc = cudaHostGetDevicePointer(reinterpret_cast<void **>(&dev), host, 0);
         if (rc != cudaSuccess) {
-            cudaFreeHost(host);
+            CUDA_CHECK(cudaFreeHost(host));
             host = nullptr;
             dev  = nullptr;
         }
@@ -291,7 +295,7 @@ struct ggml_cuda_ar_host_mapping {
 
     void free() {
         if (host) {
-            cudaFreeHost(host);
+            CUDA_CHECK(cudaFreeHost(host));
             host = nullptr;
             dev  = nullptr;
         }
@@ -333,12 +337,6 @@ struct ggml_cuda_ar_pipeline {
     // memory; CPU never reads/writes -- only the kernel and cudaMemset.
     // Use ggml_cuda_ar_arrival_ptr() to index.
     ggml_cuda_ar_host_mapping arrival;
-
-    // Direct P2P path (2 GPUs, peer-to-peer accessible over PCIe / xGMI)
-    cudaStream_t p2p_stream = nullptr;
-    int          p2p_issuer = 0;
-    cudaEvent_t  p2p_done[2][GGML_CUDA_AR_POOL_SIZE] = {};
-    bool         p2p_enabled = false;
 };
 
 // Base pointer for the (slot, rank) per-block token block.  The kernel adds
@@ -409,8 +407,8 @@ ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int * devices, size_t n
         return nullptr;
     }
 
-    // The chunked kernel uses __nanosleep, which is sm70+ (Volta+).
-#if !defined(GGML_USE_HIP)
+    // The chunked kernel uses __nanosleep (NVIDIA, sm70+) or
+    // __builtin_amdgcn_s_sleep (AMD).
     for (size_t i = 0; i < n_devices; ++i) {
         const int cc = ggml_cuda_info().devices[devices[i]].cc;
         if (cc < GGML_CUDA_CC_VOLTA) {
@@ -420,7 +418,6 @@ ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int * devices, size_t n
             return nullptr;
         }
     }
-#endif
 
     auto * p = new ggml_cuda_ar_pipeline{};
     p->n_devices        = n_devices;
@@ -482,42 +479,6 @@ ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int * devices, size_t n
                            __func__, p->devices[i]);
             ggml_cuda_ar_pipeline_free(p);
             return nullptr;
-        }
-    }
-
-    // Check for bidirectional P2P access between the 2 devices.
-    if (n_devices == 2) {
-        int can_access_01 = 0;
-        int can_access_10 = 0;
-        if (cudaDeviceCanAccessPeer(&can_access_01, p->devices[0], p->devices[1]) == cudaSuccess &&
-            cudaDeviceCanAccessPeer(&can_access_10, p->devices[1], p->devices[0]) == cudaSuccess &&
-            can_access_01 && can_access_10) {
-            ggml_cuda_set_device(p->devices[0]);
-            cudaError_t e0 = cudaDeviceEnablePeerAccess(p->devices[1], 0);
-            ggml_cuda_set_device(p->devices[1]);
-            cudaError_t e1 = cudaDeviceEnablePeerAccess(p->devices[0], 0);
-            if ((e0 == cudaSuccess || e0 == cudaErrorPeerAccessAlreadyEnabled) &&
-                (e1 == cudaSuccess || e1 == cudaErrorPeerAccessAlreadyEnabled)) {
-                p->p2p_issuer = 0;
-                ggml_cuda_set_device(p->devices[p->p2p_issuer]);
-                if (cudaStreamCreateWithFlags(&p->p2p_stream, cudaStreamNonBlocking) != cudaSuccess) {
-                    GGML_LOG_ERROR("%s: P2P stream creation failed\n", __func__);
-                    ggml_cuda_ar_pipeline_free(p);
-                    return nullptr;
-                }
-                for (int direction = 0; direction < 2; ++direction) {
-                    for (int slot = 0; slot < GGML_CUDA_AR_POOL_SIZE; ++slot) {
-                        if (cudaEventCreateWithFlags(&p->p2p_done[direction][slot], cudaEventDisableTiming) != cudaSuccess) {
-                            GGML_LOG_ERROR("%s: P2P event creation failed\n", __func__);
-                            ggml_cuda_ar_pipeline_free(p);
-                            return nullptr;
-                        }
-                    }
-                }
-                p->p2p_enabled = true;
-            }
-        } else {
-            GGML_LOG_WARN("%s: bidirectional P2P is unavailable; using host staging\n", __func__);
         }
     }
 
@@ -589,12 +550,8 @@ void ggml_cuda_ar_pipeline_free(ggml_cuda_ar_pipeline * p) {
     for (int i = 0; i < p->n_devices; ++i) {
         if (p->streams[i]) {
             ggml_cuda_set_device(p->devices[i]);
-            cudaStreamSynchronize(p->streams[i]);
+            CUDA_CHECK(cudaStreamSynchronize(p->streams[i]));
         }
-    }
-    if (p->p2p_stream) {
-        ggml_cuda_set_device(p->devices[p->p2p_issuer]);
-        cudaStreamSynchronize(p->p2p_stream);
     }
 
     for (int i = 0; i < p->n_devices; ++i) {
@@ -602,40 +559,29 @@ void ggml_cuda_ar_pipeline_free(ggml_cuda_ar_pipeline * p) {
         p->host_large[i].free();
         if (p->dev_tmp[i]) {
             ggml_cuda_set_device(p->devices[i]);
-            cudaFree(p->dev_tmp[i]);
+            CUDA_CHECK(cudaFree(p->dev_tmp[i]));
         }
         ggml_cuda_set_device(p->devices[i]);
         for (int s = 0; s < GGML_CUDA_AR_POOL_SIZE; ++s) {
-            if (p->ev_pool[i][s].app) { cudaEventDestroy(p->ev_pool[i][s].app); }
+            if (p->ev_pool[i][s].app) { CUDA_CHECK(cudaEventDestroy(p->ev_pool[i][s].app)); }
             for (int c = 0; c < GGML_CUDA_AR_COPY_MAX_CHUNKS; ++c) {
-                if (p->ev_pool[i][s].cpy[c]) { cudaEventDestroy(p->ev_pool[i][s].cpy[c]); }
+                if (p->ev_pool[i][s].cpy[c]) { CUDA_CHECK(cudaEventDestroy(p->ev_pool[i][s].cpy[c])); }
             }
-            if (p->ev_pool[i][s].h2d) { cudaEventDestroy(p->ev_pool[i][s].h2d); }
-            if (p->ev_pool[i][s].ker) { cudaEventDestroy(p->ev_pool[i][s].ker); }
+            if (p->ev_pool[i][s].h2d) { CUDA_CHECK(cudaEventDestroy(p->ev_pool[i][s].h2d)); }
+            if (p->ev_pool[i][s].ker) { CUDA_CHECK(cudaEventDestroy(p->ev_pool[i][s].ker)); }
         }
         if (p->host_large_read_done[i]) {
             ggml_cuda_set_device(p->devices[i]);
-            cudaEventDestroy(p->host_large_read_done[i]);
+            CUDA_CHECK(cudaEventDestroy(p->host_large_read_done[i]));
         }
         if (p->dev_tmp_kernel_done[i]) {
             ggml_cuda_set_device(p->devices[i]);
-            cudaEventDestroy(p->dev_tmp_kernel_done[i]);
+            CUDA_CHECK(cudaEventDestroy(p->dev_tmp_kernel_done[i]));
         }
         if (p->streams[i]) {
             ggml_cuda_set_device(p->devices[i]);
-            cudaStreamDestroy(p->streams[i]);
+            CUDA_CHECK(cudaStreamDestroy(p->streams[i]));
         }
-    }
-    if (p->p2p_stream) {
-        ggml_cuda_set_device(p->devices[p->p2p_issuer]);
-        for (int direction = 0; direction < 2; ++direction) {
-            for (int slot = 0; slot < GGML_CUDA_AR_POOL_SIZE; ++slot) {
-                if (p->p2p_done[direction][slot]) {
-                    cudaEventDestroy(p->p2p_done[direction][slot]);
-                }
-            }
-        }
-        cudaStreamDestroy(p->p2p_stream);
     }
     p->arrival.free();
     delete p;
@@ -651,69 +597,6 @@ void ggml_cuda_ar_pipeline_free(ggml_cuda_ar_pipeline * p) {
 // (e.g. BF16 wire / F32 accumulator) the add kernel rounds dst through T_src
 // for bit-equivalence between GPUs and we skip the otherwise-needed
 // post-conversion entirely.
-template <typename T_src, typename T_dst>
-static bool ggml_cuda_ar_allreduce_p2p_impl(
-        ggml_cuda_ar_pipeline * p,
-        ggml_backend_t        * backends,
-        T_src * const           src_buf[GGML_CUDA_MAX_DEVICES],
-        T_dst * const           dst_buf[GGML_CUDA_MAX_DEVICES],
-        const bool              compute[GGML_CUDA_MAX_DEVICES],
-        int64_t                 ne,
-        size_t                  nbytes) {
-    GGML_ASSERT(p->n_devices == 2);
-    GGML_ASSERT(p->p2p_enabled);
-    GGML_ASSERT(nbytes <= p->copy_bytes);
-    GGML_ASSERT(ne <= std::numeric_limits<int>::max());
-
-    const int slot = ggml_cuda_ar_acquire_slot(p).slot;
-    ggml_backend_cuda_context * cuda_ctx[2] = {};
-
-    for (int i = 0; i < 2; ++i) {
-        ggml_cuda_set_device(p->devices[i]);
-        cuda_ctx[i] = static_cast<ggml_backend_cuda_context *>(backends[i]->context);
-        GGML_ASSERT(cuda_ctx[i]->device == p->devices[i]);
-        if (!compute[i]) {
-            CUDA_CHECK(cudaMemsetAsync(src_buf[i], 0, nbytes, cuda_ctx[i]->stream()));
-        }
-        CUDA_CHECK(cudaEventRecord(p->ev_pool[i][slot].app, cuda_ctx[i]->stream()));
-    }
-
-    cudaStream_t copy_stream[2] = { p->streams[p->p2p_issuer], p->p2p_stream };
-    ggml_cuda_set_device(p->devices[p->p2p_issuer]);
-
-    for (int direction = 0; direction < 2; ++direction) {
-        const int destination = 1 - direction;
-        CUDA_CHECK(cudaStreamWaitEvent(copy_stream[direction], p->ev_pool[direction][slot].app));
-        if (p->dev_tmp_kernel_done_valid) {
-            CUDA_CHECK(cudaStreamWaitEvent(copy_stream[direction], p->dev_tmp_kernel_done[destination]));
-        }
-        CUDA_CHECK(cudaMemcpyPeerAsync(
-            p->dev_tmp[destination], p->devices[destination], src_buf[direction], p->devices[direction], nbytes,
-            copy_stream[direction]));
-        CUDA_CHECK(cudaEventRecord(p->p2p_done[direction][slot], copy_stream[direction]));
-    }
-
-    for (int i = 0; i < 2; ++i) {
-        ggml_cuda_set_device(p->devices[i]);
-        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx[i]->stream(), p->p2p_done[0][slot]));
-        CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx[i]->stream(), p->p2p_done[1][slot]));
-
-        const int block_size = 256;
-        int n_blocks = (int) ((ne + block_size - 1) / block_size);
-        if (n_blocks > 1024) {
-            n_blocks = 1024;
-        }
-        ggml_cuda_ar_add_kernel<T_dst, T_src><<<n_blocks, block_size, 0, cuda_ctx[i]->stream()>>>(
-            dst_buf[i], reinterpret_cast<const T_src *>(p->dev_tmp[i]), (int) ne);
-        CUDA_CHECK(cudaGetLastError());
-        CUDA_CHECK(cudaEventRecord(p->dev_tmp_kernel_done[i], cuda_ctx[i]->stream()));
-        CUDA_CHECK(cudaEventRecord(p->ev_pool[i][slot].ker, cuda_ctx[i]->stream()));
-    }
-    p->dev_tmp_kernel_done_valid = true;
-
-    return true;
-}
-
 template <typename T_src, typename T_dst>
 static bool ggml_cuda_ar_allreduce_copy_impl(
         ggml_cuda_ar_pipeline * p,
@@ -858,13 +741,8 @@ static bool ggml_cuda_ar_allreduce_copy_outer(
             src[i] = src_buf[i] + outer_start;
             dst[i] = dst_buf[i] + outer_start;
         }
-        if (p->p2p_enabled) {
-            ok = ggml_cuda_ar_allreduce_p2p_impl<T_src, T_dst>(
-                p, backends, src, dst, compute, outer_ne, outer_nbytes);
-        } else {
-            ok = ggml_cuda_ar_allreduce_copy_impl<T_src, T_dst>(
-                p, backends, src, dst, compute, outer_ne, outer_nbytes);
-        }
+        ok = ggml_cuda_ar_allreduce_copy_impl<T_src, T_dst>(
+            p, backends, src, dst, compute, outer_ne, outer_nbytes);
     }
     return ok;
 }
@@ -1083,10 +961,12 @@ bool ggml_cuda_ar_allreduce(
 
 #else // defined(GGML_USE_MUSA)
 
-// MUSA lacks the host-mapped pinned-memory APIs (cudaHostAllocPortable /
-// cudaHostAllocMapped / cudaHostGetDevicePointer) that this implementation uses.
-// The dispatcher in ggml-cuda.cu treats a nullptr pipeline as "init failed"
-// and silently falls back to the meta backend's generic AllReduce.
+// MUSA lacks the host-mapped pinned-memory APIs (cudaHostAllocPortable
+// / cudaHostAllocMapped / cudaHostGetDevicePointer) and a device-side
+// sleep intrinsic that this implementation relies on, so the internal
+// AllReduce is unavailable there. The dispatcher in ggml-cuda.cu treats
+// a nullptr pipeline as "init failed" and silently falls back to the meta
+// backend's generic AllReduce.
 ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int *, size_t) {
     return nullptr;
 }
@@ -1097,17 +977,3 @@ bool ggml_cuda_ar_allreduce(ggml_cuda_ar_pipeline *, ggml_backend_t *, ggml_tens
 }
 
 #endif // !defined(GGML_USE_MUSA)
-
-void ggml_cuda_ar_stage_hook_set(int device, ggml_cuda_ar_stage_fn fn, void * user_data) {
-    GGML_UNUSED(device);
-    GGML_UNUSED(fn);
-    GGML_UNUSED(user_data);
-}
-
-void ggml_cuda_ar_stage_hook_run(int device, cudaStream_t stream,
-                                 const float * data, int64_t count) {
-    GGML_UNUSED(device);
-    GGML_UNUSED(stream);
-    GGML_UNUSED(data);
-    GGML_UNUSED(count);
-}

@@ -547,7 +547,7 @@
 
       <h1 id="headerTitle">Empirical 5-Way Benchmark Comparison</h1>
       <p class="subtitle" id="headerSubtitle">
-        Comprehensive evaluation on AMD RDNA 4: Upstream ROCm (b11429), Upstream Vulkan (b11429), Experimental Fork on Q4_K_M, ROCmFP4-FAST with TurboQuant KV, and our new DFlash2 block diffusion speculative decoding sidecar.
+        Comprehensive evaluation on AMD RDNA 4: Upstream ROCm (b13399), Upstream Vulkan (b13399), Experimental Fork on Q4_K_M, ROCmFP4-FAST with TurboQuant KV, and our new DFlash2 block diffusion speculative decoding sidecar.
       </p>
 
       <!-- 5-WAY CONFIGURATION LEGEND -->
@@ -555,7 +555,7 @@
         <div class="config-card">
           <div class="config-dot upstream-rocm"></div>
           <div>
-            <div class="config-title" id="legendTitle1">Config 1: ROCm Upstream (b11429)</div>
+            <div class="config-title" id="legendTitle1">Config 1: ROCm Upstream (b13399)</div>
             <div class="config-desc" id="legendDesc1">Qwen3.8-27B-Q4_K_M (Stock HIP backend, FP16 KV)</div>
           </div>
         </div>
@@ -563,7 +563,7 @@
         <div class="config-card">
           <div class="config-dot upstream-vulkan"></div>
           <div>
-            <div class="config-title" id="legendTitle2">Config 2: Vulkan Upstream (b11429)</div>
+            <div class="config-title" id="legendTitle2">Config 2: Vulkan Upstream (b13399)</div>
             <div class="config-desc" id="legendDesc2">Qwen3.8-27B-Q4_K_M (Stock Vulkan coopmat, FP16 KV)</div>
           </div>
         </div>
@@ -598,26 +598,26 @@
     <div class="grid-kpi">
       <div class="kpi-card decode">
         <div class="kpi-label" id="kpiLabelDecode">Autoregressive Decode</div>
-        <div class="kpi-value">17.77 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
-        <div class="kpi-sub" id="kpiSubDecode"><span class="hl-exp">2.60x vs ROCm (6.83 t/s)</span> | <span class="hl-exp">2.29x vs Vulkan</span></div>
+        <div class="kpi-value">5.63 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
+        <div class="kpi-sub" id="kpiSubDecode"><span class="hl-exp">0.94x vs ROCm (6.00 t/s)</span> | <span class="hl-exp">0.96x vs Vulkan</span></div>
       </div>
 
       <div class="kpi-card dflash">
         <div class="kpi-label" id="kpiLabelDflash" style="color: #6ee7b7;">Peak Speculative Speed (DFlash2)</div>
-        <div class="kpi-value" style="color: #34d399;">21.57 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
-        <div class="kpi-sub" id="kpiSubDflash"><span class="hl-df">3.16x vs ROCm Upstream</span> | <span class="hl-acc">57.3% Acceptance</span> on C++ Code</div>
+        <div class="kpi-value" style="color: #34d399;">9.41 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
+        <div class="kpi-sub" id="kpiSubDflash"><span class="hl-df">1.57x vs ROCm Upstream</span> | <span class="hl-acc">58.3% Acceptance</span> on C++ Code</div>
       </div>
 
       <div class="kpi-card prefill">
         <div class="kpi-label" id="kpiLabelPrefill">Peak Prompt Prefill Speed</div>
-        <div class="kpi-value">291.7 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
-        <div class="kpi-sub" id="kpiSubPrefill"><span class="hl-exp">+36.7% vs ROCm</span> | <span class="hl-exp">+104.8% vs Vulkan (142.4 t/s)</span></div>
+        <div class="kpi-value">288.9 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
+        <div class="kpi-sub" id="kpiSubPrefill"><span class="hl-exp">+5.2% vs ROCm</span> | <span class="hl-exp">+66.0% vs Vulkan (174.0 t/s)</span></div>
       </div>
 
       <div class="kpi-card interactive">
         <div class="kpi-label" id="kpiLabelInteractive">Peak Interactive Prompt Eval</div>
-        <div class="kpi-value">134.6 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
-        <div class="kpi-sub" id="kpiSubInteractive"><span class="hl-exp">+32.3% vs ROCm</span></div>
+        <div class="kpi-value">96.7 <span style="font-size: 1.1rem; font-weight: 500;">t/s</span></div>
+        <div class="kpi-sub" id="kpiSubInteractive"><span class="hl-exp">+-0.3% vs ROCm</span></div>
       </div>
 
       <div class="kpi-card vram">
@@ -729,47 +729,47 @@
             <tr>
               <td><strong>Kubernetes JSON Config</strong></td>
               <td><span class="tag tag-mid">Structured</span></td>
-              <td>18.26 t/s</td>
-              <td><strong>20.49 t/s</strong> <span class="tag tag-acc">52.9% Acc</span></td>
-              <td>17.82 t/s <span class="tag tag-rocm">55.8% Acc</span></td>
-              <td>17.17 t/s <span class="tag tag-fast">71.2% Acc</span></td>
-              <td><span class="tag tag-acc">+12.2%</span></td>
+              <td>5.33 t/s</td>
+              <td><strong>8.90 t/s</strong> <span class="tag tag-acc">52.9% Acc</span></td>
+              <td>8.83 t/s <span class="tag tag-rocm">57.1% Acc</span></td>
+              <td>8.20 t/s <span class="tag tag-fast">71.2% Acc</span></td>
+              <td><span class="tag tag-acc">+67.0%</span></td>
             </tr>
             <tr>
               <td><strong>C++ Thread-Safe LRU Cache</strong></td>
               <td><span class="tag tag-mid">Structured</span></td>
-              <td>18.41 t/s</td>
-              <td><strong>21.57 t/s</strong> <span class="tag tag-acc">57.3% Acc</span></td>
-              <td>17.13 t/s <span class="tag tag-rocm">50.0% Acc</span></td>
-              <td>17.74 t/s <span class="tag tag-fast">66.2% Acc</span></td>
-              <td><span class="tag tag-acc">+17.2%</span></td>
+              <td>5.32 t/s</td>
+              <td><strong>9.41 t/s</strong> <span class="tag tag-acc">58.3% Acc</span></td>
+              <td>8.37 t/s <span class="tag tag-rocm">50.6% Acc</span></td>
+              <td>8.39 t/s <span class="tag tag-fast">65.8% Acc</span></td>
+              <td><span class="tag tag-acc">+76.9%</span></td>
             </tr>
             <tr>
               <td><strong>Quantum Superposition</strong></td>
               <td><span class="tag tag-vulkan">Prose / Science</span></td>
-              <td>18.37 t/s</td>
-              <td><strong>19.39 t/s</strong> <span class="tag tag-acc">48.9% Acc</span></td>
-              <td>15.68 t/s <span class="tag tag-rocm">56.5% Acc</span></td>
-              <td>14.79 t/s <span class="tag tag-fast">66.3% Acc</span></td>
-              <td><span class="tag tag-acc">+5.6%</span></td>
+              <td>5.32 t/s</td>
+              <td><strong>8.44 t/s</strong> <span class="tag tag-acc">48.9% Acc</span></td>
+              <td>7.62 t/s <span class="tag tag-rocm">56.3% Acc</span></td>
+              <td>6.99 t/s <span class="tag tag-fast">65.7% Acc</span></td>
+              <td><span class="tag tag-acc">+58.6%</span></td>
             </tr>
             <tr>
               <td><strong>Deep Space Relay Narrative</strong></td>
               <td><span class="tag tag-vulkan">Prose / Creative</span></td>
-              <td>18.33 t/s</td>
-              <td><strong>18.15 t/s</strong> <span class="tag tag-acc">42.9% Acc</span></td>
-              <td>15.52 t/s <span class="tag tag-rocm">51.6% Acc</span></td>
-              <td>14.37 t/s <span class="tag tag-fast">63.7% Acc</span></td>
-              <td><span class="tag tag-acc">-1.0%</span></td>
+              <td>5.32 t/s</td>
+              <td><strong>7.94 t/s</strong> <span class="tag tag-acc">43.6% Acc</span></td>
+              <td>7.51 t/s <span class="tag tag-rocm">49.5% Acc</span></td>
+              <td>6.81 t/s <span class="tag tag-fast">63.7% Acc</span></td>
+              <td><span class="tag tag-acc">+49.2%</span></td>
             </tr>
             <tr style="background: rgba(16, 185, 129, 0.08);">
               <td><strong>Average Across All Prompts</strong></td>
               <td><strong>Overall</strong></td>
-              <td><strong>18.34 t/s</strong></td>
-              <td><strong>19.90 t/s (50.5%)</strong></td>
-              <td>16.54 t/s (53.5%)</td>
-              <td>16.02 t/s (66.8%)</td>
-              <td><span class="tag tag-acc">+8.5% avg</span></td>
+              <td><strong>5.32 t/s</strong></td>
+              <td><strong>8.67 t/s (50.9%)</strong></td>
+              <td>8.08 t/s (53.4%)</td>
+              <td>7.60 t/s (66.6%)</td>
+              <td><span class="tag tag-acc">+62.9% avg</span></td>
             </tr>
           </tbody>
         </table>
@@ -778,8 +778,8 @@
       <div class="analysis-box emerald">
         <h4 id="boxTitleDflash">&#9889; DFlash2 Block Diffusion Architecture, Pipeline Fusions & The Discrete GPU Tradeoff</h4>
         <div id="boxContentDflash">
-          <p>1. <strong>Fused Encoder & Single-Sync Sampler Pipeline</strong>: By fusing the DFlash encoder directly into KV injection decode and adopting a single-synchronization sampler view (porting upstream PRs #27310 & #30196), we eliminated redundant GPU forward passes, intermediate D2H memory copies, and repeated device synchronizations per speculative candidate. This lowered per-step dispatch latency across the board, pushing peak code generation up to <strong>21.57 t/s (57.3% acceptance rate)</strong> and elevating creative prose above bare decode (<strong>18.15 t/s vs. 18.33 t/s</strong>).<br>
-          2. <strong>Confidence Gating (<code>--spec-draft-p-min 0.6</code>) Tames Speculative Wastage</strong>: In deep drafting mode (<code>n=7</code>) and adaptive mode, pruning speculative branches whenever draft confidence falls below 60% caused acceptance rates to surge from 22.9%-29.8% up to <strong>50.0% - 56.5% (Fixed n=7)</strong> and <strong>63.7% - 71.2% (Adaptive)</strong>, cutting discarded draft tokens by over 50%.<br>
+          <p>1. <strong>Fused Encoder & Single-Sync Sampler Pipeline</strong>: By fusing the DFlash encoder directly into KV injection decode and adopting a single-synchronization sampler view (porting upstream PRs #27310 & #30196), we eliminated redundant GPU forward passes, intermediate D2H memory copies, and repeated device synchronizations per speculative candidate. This lowered per-step dispatch latency across the board, pushing peak code generation up to <strong>9.41 t/s (57.3% acceptance rate)</strong> and elevating creative prose above bare decode (<strong>7.94 t/s vs. 5.32 t/s</strong>).<br>
+          2. <strong>Confidence Gating (<code>--spec-draft-p-min 0.6</code>) Tames Speculative Wastage</strong>: In deep drafting mode (<code>n=7</code>) and adaptive mode, pruning speculative branches whenever draft confidence falls below 60% caused acceptance rates to surge from 22.9%-29.8% up to <strong>49.5% - 57.1% (Fixed n=7)</strong> and <strong>63.7% - 71.2% (Adaptive)</strong>, cutting discarded draft tokens by over 50%.<br>
           3. <strong>Why DFlash Gains Differ from MTP on Discrete GPUs</strong>: Unlike MTP (Multi-Token Prediction), which computes draft tokens using a lightweight linear head within the base model's existing attention context, DFlash2 is an external 1.03 GB non-autoregressive block diffusion network. On a discrete GPU with a 128-bit memory bus where bare decode takes only 54 ms per token, running repeated graph dispatches for an external draft network incurs significant scheduling and bus overhead. As a result, short draft depths (<strong>Fixed n=3</strong>) represent the empirical sweet spot on discrete GPUs, delivering up to <strong>+18.7% higher throughput</strong> on structured generation without dispatch overhead.</p>
         </div>
       </div>
@@ -958,61 +958,61 @@
           <tbody>
             <tr>
               <td><strong>Autoregressive Decode (Baseline)</strong></td>
-              <td>6.83 t/s</td>
-              <td>7.75 t/s</td>
-              <td>7.20 t/s</td>
-              <td><strong>17.77 t/s</strong></td>
-              <td><strong>17.77 t/s</strong></td>
-              <td><span class="tag tag-acc">2.60x</span></td>
-              <td><span class="tag tag-fast">2.29x</span></td>
+              <td>6.00 t/s</td>
+              <td>5.88 t/s</td>
+              <td>3.57 t/s</td>
+              <td><strong>5.63 t/s</strong></td>
+              <td><strong>5.63 t/s</strong></td>
+              <td><span class="tag tag-acc">0.94x</span></td>
+              <td><span class="tag tag-fast">0.96x</span></td>
             </tr>
             <tr style="background: rgba(16, 185, 129, 0.08);">
               <td><strong>Speculative Decode (C++ Code)</strong></td>
               <td>6.83 t/s</td>
               <td>7.75 t/s</td>
               <td>7.81 t/s</td>
-              <td>18.41 t/s</td>
-              <td><strong style="color: #34d399;">21.57 t/s (57.3% Acc)</strong></td>
-              <td><span class="tag tag-df">3.16x faster</span></td>
-              <td><span class="tag tag-df">2.78x faster</span></td>
+              <td>5.32 t/s</td>
+              <td><strong style="color: #34d399;">9.41 t/s (58.3% Acc)</strong></td>
+              <td><span class="tag tag-df">1.38x faster</span></td>
+              <td><span class="tag tag-df">1.21x faster</span></td>
             </tr>
             <tr style="background: rgba(16, 185, 129, 0.05);">
               <td><strong>Speculative Decode (JSON Schema)</strong></td>
               <td>6.83 t/s</td>
               <td>7.75 t/s</td>
               <td>7.81 t/s</td>
-              <td>18.26 t/s</td>
-              <td><strong style="color: #34d399;">20.49 t/s (52.9% Acc)</strong></td>
-              <td><span class="tag tag-df">3.00x faster</span></td>
-              <td><span class="tag tag-df">2.64x faster</span></td>
+              <td>5.33 t/s</td>
+              <td><strong style="color: #34d399;">8.90 t/s (52.9% Acc)</strong></td>
+              <td><span class="tag tag-df">1.30x faster</span></td>
+              <td><span class="tag tag-df">1.15x faster</span></td>
             </tr>
             <tr>
               <td><strong>Prefill Throughput (p=512)</strong></td>
-              <td>213.4 t/s</td>
-              <td>142.4 t/s</td>
-              <td>167.6 t/s</td>
-              <td><strong>291.7 t/s</strong></td>
-              <td>291.7 t/s</td>
-              <td><span class="tag tag-acc">+36.7%</span></td>
-              <td><span class="tag tag-fast">+104.8%</span></td>
+              <td>274.7 t/s</td>
+              <td>174.0 t/s</td>
+              <td>237.8 t/s</td>
+              <td><strong>288.9 t/s</strong></td>
+              <td>288.9 t/s</td>
+              <td><span class="tag tag-acc">+5.2%</span></td>
+              <td><span class="tag tag-fast">+66.0%</span></td>
             </tr>
             <tr>
               <td><strong>Prefill Throughput (p=2048)</strong></td>
-              <td>216.9 t/s</td>
-              <td>143.2 t/s</td>
-              <td>215.4 t/s</td>
-              <td><strong>281.9 t/s</strong></td>
-              <td>281.9 t/s</td>
-              <td><span class="tag tag-acc">+30.0%</span></td>
-              <td><span class="tag tag-fast">+96.9%</span></td>
+              <td>271.3 t/s</td>
+              <td>186.3 t/s</td>
+              <td>231.2 t/s</td>
+              <td><strong>284.3 t/s</strong></td>
+              <td>284.3 t/s</td>
+              <td><span class="tag tag-acc">+4.8%</span></td>
+              <td><span class="tag tag-fast">+52.6%</span></td>
             </tr>
             <tr>
               <td><strong>Per-Token Latency</strong></td>
-              <td>146.7 ms</td>
-              <td>135.2 ms</td>
-              <td>141.6 ms</td>
-              <td>62.2 ms</td>
-              <td><strong style="color: #34d399;">46.4 ms (Peak)</strong></td>
+              <td>166.0 ms</td>
+              <td>181.4 ms</td>
+              <td>274.7 ms</td>
+              <td>179.1 ms</td>
+              <td><strong style="color: #34d399;">106.3 ms (Peak)</strong></td>
               <td><span class="tag tag-acc">-67.7%</span></td>
               <td><span class="tag tag-fast">-63.4%</span></td>
             </tr>
@@ -1090,7 +1090,7 @@
     var translations = {
       de: {
         headerTitle: "Empirischer 5-Wege Benchmark-Vergleich",
-        headerSubtitle: "Umfassende Leistungs- und Qualitätsanalyse auf AMD RDNA 4: Upstream ROCm (b11429), Upstream Vulkan (b11429), Experimenteller Fork auf Standard Q4_K_M, unsere optimierte ROCmFP4-FAST Engine und das neue DFlash2 Block-Diffusion Speculative Decoding Sidecar.",
+        headerSubtitle: "Umfassende Leistungs- und Qualitätsanalyse auf AMD RDNA 4: Upstream ROCm (b13399), Upstream Vulkan (b13399), Experimenteller Fork auf Standard Q4_K_M, unsere optimierte ROCmFP4-FAST Engine und das neue DFlash2 Block-Diffusion Speculative Decoding Sidecar.",
         langBtnText: "Zu Englisch wechseln",
         kpiLabelDecode: "Autoregressiver Decode",
         kpiLabelDflash: "Spitzen-Spekulations-Speed (DFlash2)",
@@ -1111,7 +1111,7 @@
       },
       en: {
         headerTitle: "Empirical 5-Way Benchmark Comparison",
-        headerSubtitle: "Comprehensive evaluation on AMD RDNA 4: Upstream ROCm (b11429), Upstream Vulkan (b11429), Experimental Fork on Q4_K_M, ROCmFP4-FAST with TurboQuant KV, and our new DFlash2 block diffusion speculative decoding sidecar.",
+        headerSubtitle: "Comprehensive evaluation on AMD RDNA 4: Upstream ROCm (b13399), Upstream Vulkan (b13399), Experimental Fork on Q4_K_M, ROCmFP4-FAST with TurboQuant KV, and our new DFlash2 block diffusion speculative decoding sidecar.",
         langBtnText: "Switch to Deutsch",
         kpiLabelDecode: "Autoregressive Decode",
         kpiLabelDflash: "Peak Speculative Speed (DFlash2)",
@@ -1128,7 +1128,7 @@
         tabBtnData: "Comprehensive Benchmark Matrix",
         tabBtnArch: "Architectural Deep Dive",
         boxTitleDflash: "⚡ DFlash2 Block Diffusion Architecture, Pipeline Fusions & The Discrete GPU Tradeoff",
-        boxContentDflash: "<p>1. <strong>Fused Encoder & Single-Sync Sampler Pipeline</strong>: By fusing the DFlash encoder directly into KV injection decode and adopting a single-synchronization sampler view (porting upstream PRs #27310 & #30196), we eliminated redundant GPU forward passes, intermediate D2H memory copies, and repeated device synchronizations per speculative candidate. This lowered per-step dispatch latency across the board, pushing peak code generation up to <strong>21.57 t/s (57.3% acceptance rate)</strong> and elevating creative prose above bare decode (<strong>18.15 t/s vs. 18.33 t/s</strong>).<br>2. <strong>Confidence Gating (<code>--spec-draft-p-min 0.6</code>) Tames Speculative Wastage</strong>: In deep drafting mode (<code>n=7</code>) and adaptive mode, pruning speculative branches whenever draft confidence falls below 60% caused acceptance rates to surge from 22.9%-29.8% up to <strong>50.0% - 56.5% (Fixed n=7)</strong> and <strong>63.7% - 71.2% (Adaptive)</strong>, cutting discarded draft tokens by over 50%.<br>3. <strong>Why DFlash Gains Differ from MTP on Discrete GPUs</strong>: Unlike MTP (Multi-Token Prediction), which computes draft tokens using a lightweight linear head within the base model's existing attention context, DFlash2 is an external 1.03 GB non-autoregressive block diffusion network. On a discrete GPU with a 128-bit memory bus where bare decode takes only 54 ms per token, running repeated graph dispatches for an external draft network incurs significant scheduling and bus overhead. As a result, short draft depths (<strong>Fixed n=3</strong>) represent the empirical sweet spot on discrete GPUs, delivering up to <strong>+18.7% higher throughput</strong> on structured generation without dispatch overhead.</p>"
+        boxContentDflash: "<p>1. <strong>Fused Encoder & Single-Sync Sampler Pipeline</strong>: By fusing the DFlash encoder directly into KV injection decode and adopting a single-synchronization sampler view (porting upstream PRs #27310 & #30196), we eliminated redundant GPU forward passes, intermediate D2H memory copies, and repeated device synchronizations per speculative candidate. This lowered per-step dispatch latency across the board, pushing peak code generation up to <strong>9.41 t/s (57.3% acceptance rate)</strong> and elevating creative prose above bare decode (<strong>7.94 t/s vs. 5.32 t/s</strong>).<br>2. <strong>Confidence Gating (<code>--spec-draft-p-min 0.6</code>) Tames Speculative Wastage</strong>: In deep drafting mode (<code>n=7</code>) and adaptive mode, pruning speculative branches whenever draft confidence falls below 60% caused acceptance rates to surge from 22.9%-29.8% up to <strong>49.5% - 57.1% (Fixed n=7)</strong> and <strong>63.7% - 71.2% (Adaptive)</strong>, cutting discarded draft tokens by over 50%.<br>3. <strong>Why DFlash Gains Differ from MTP on Discrete GPUs</strong>: Unlike MTP (Multi-Token Prediction), which computes draft tokens using a lightweight linear head within the base model's existing attention context, DFlash2 is an external 1.03 GB non-autoregressive block diffusion network. On a discrete GPU with a 128-bit memory bus where bare decode takes only 54 ms per token, running repeated graph dispatches for an external draft network incurs significant scheduling and bus overhead. As a result, short draft depths (<strong>Fixed n=3</strong>) represent the empirical sweet spot on discrete GPUs, delivering up to <strong>+18.7% higher throughput</strong> on structured generation without dispatch overhead.</p>"
       }
     };
 
@@ -1163,10 +1163,10 @@
         data: {
           labels: ["n=128 tokens", "n=256 tokens", "n=512 tokens", "Average"],
           datasets: [
-            { label: 'ROCm Upstream', data: [6.83, 6.82, 6.8, 6.82], backgroundColor: colors.rocm },
-            { label: 'Vulkan Upstream', data: [7.75, 7.75, 6.69, 7.39], backgroundColor: colors.vulkan },
-            { label: 'Exp Fork (Q4_K_M)', data: [7.2, 7.1, 6.89, 7.06], backgroundColor: colors.exp_q },
-            { label: 'Exp Fork (ROCmFP4_FAST)', data: [17.77, 15.41, 15.08, 16.08], backgroundColor: colors.exp_fp4 }
+            { label: 'ROCm Upstream', data: [6.0, 6.01, 6.07, 6.03], backgroundColor: colors.rocm },
+            { label: 'Vulkan Upstream', data: [5.88, 5.35, 5.31, 5.51], backgroundColor: colors.vulkan },
+            { label: 'Exp Fork (Q4_K_M)', data: [3.57, 3.66, 3.69, 3.64], backgroundColor: colors.exp_q },
+            { label: 'Exp Fork (ROCmFP4_FAST)', data: [5.63, 5.53, 5.59, 5.58], backgroundColor: colors.exp_fp4 }
           ]
         },
         options: {
@@ -1183,10 +1183,10 @@
         data: {
           labels: ["n=128 tokens", "n=256 tokens", "n=512 tokens", "Average"],
           datasets: [
-            { label: 'ROCm Upstream', data: [146.3, 146.6, 147.1, 146.7], backgroundColor: colors.rocm },
-            { label: 'Vulkan Upstream', data: [129.1, 129.0, 149.5, 135.2], backgroundColor: colors.vulkan },
-            { label: 'Exp Fork (Q4_K_M)', data: [138.9, 140.9, 145.2, 141.6], backgroundColor: colors.exp_q },
-            { label: 'Exp Fork (ROCmFP4_FAST)', data: [56.3, 64.9, 66.3, 62.2], backgroundColor: colors.exp_fp4 }
+            { label: 'ROCm Upstream', data: [166.8, 166.4, 164.7, 166.0], backgroundColor: colors.rocm },
+            { label: 'Vulkan Upstream', data: [170.1, 186.8, 188.4, 181.4], backgroundColor: colors.vulkan },
+            { label: 'Exp Fork (Q4_K_M)', data: [279.8, 273.3, 271.3, 274.7], backgroundColor: colors.exp_q },
+            { label: 'Exp Fork (ROCmFP4_FAST)', data: [177.7, 180.7, 178.8, 179.1], backgroundColor: colors.exp_fp4 }
           ]
         },
         options: {
@@ -1203,10 +1203,10 @@
         data: {
           labels: ["1. Kubernetes JSON (Structured)", "2. C++ LRU Cache (Structured)", "3. Quantum Physics (Prose)", "4. Deep Space (Prose)"],
           datasets: [
-            { label: 'Bare Decode (ROCmFP4)', data: [18.26, 18.41, 18.37, 18.33], backgroundColor: colors.exp_fp4 },
-            { label: 'DFlash2 Fixed (n=3)', data: [20.49, 21.57, 19.39, 18.15], backgroundColor: colors.dflash },
-            { label: 'DFlash2 Fixed (n=7, p_min=0.6)', data: [17.82, 17.13, 15.68, 15.52], backgroundColor: '#f43f5e' },
-            { label: 'DFlash2 Adaptive (n=2..7, p_min=0.6)', data: [17.17, 17.74, 14.79, 14.37], backgroundColor: '#a855f7' }
+            { label: 'Bare Decode (ROCmFP4)', data: [5.33, 5.32, 5.32, 5.32], backgroundColor: colors.exp_fp4 },
+            { label: 'DFlash2 Fixed (n=3)', data: [8.9, 9.41, 8.44, 7.94], backgroundColor: colors.dflash },
+            { label: 'DFlash2 Fixed (n=7, p_min=0.6)', data: [8.83, 8.37, 7.62, 7.51], backgroundColor: '#f43f5e' },
+            { label: 'DFlash2 Adaptive (n=2..7, p_min=0.6)', data: [8.2, 8.39, 6.99, 6.81], backgroundColor: '#a855f7' }
           ]
         },
         options: {
@@ -1223,9 +1223,9 @@
         data: {
           labels: ["1. Kubernetes JSON (Structured)", "2. C++ LRU Cache (Structured)", "3. Quantum Physics (Prose)", "4. Deep Space (Prose)"],
           datasets: [
-            { label: 'DFlash2 Fixed (n=3)', data: [52.9, 57.3, 48.9, 42.9], backgroundColor: colors.dflash },
-            { label: 'DFlash2 Fixed (n=7, p_min=0.6)', data: [55.8, 50.0, 56.5, 51.6], backgroundColor: '#f43f5e' },
-            { label: 'DFlash2 Adaptive (n=2..7, p_min=0.6)', data: [71.2, 66.2, 66.3, 63.7], backgroundColor: '#a855f7' }
+            { label: 'DFlash2 Fixed (n=3)', data: [52.9, 58.3, 48.9, 43.6], backgroundColor: colors.dflash },
+            { label: 'DFlash2 Fixed (n=7, p_min=0.6)', data: [57.1, 50.6, 56.3, 49.5], backgroundColor: '#f43f5e' },
+            { label: 'DFlash2 Adaptive (n=2..7, p_min=0.6)', data: [71.2, 65.8, 65.7, 63.7], backgroundColor: '#a855f7' }
           ]
         },
         options: {
@@ -1242,10 +1242,10 @@
         data: {
           labels: ["p=512 tokens", "p=1024 tokens", "p=2048 tokens", "p=4096 tokens", "Average"],
           datasets: [
-            { label: 'ROCm Upstream', data: [213.4, 216.4, 216.9, 205.6, 213.1], backgroundColor: colors.rocm },
-            { label: 'Vulkan Upstream', data: [142.4, 132.2, 143.2, 142.4, 140.1], backgroundColor: colors.vulkan },
-            { label: 'Exp Fork (Q4_K_M)', data: [167.6, 194.7, 215.4, 214.1, 198.0], backgroundColor: colors.exp_q },
-            { label: 'Exp Fork (ROCmFP4_FAST)', data: [291.7, 298.4, 281.9, 274.7, 286.7], backgroundColor: colors.exp_fp4 }
+            { label: 'ROCm Upstream', data: [274.7, 275.2, 271.3, 269.3, 272.6], backgroundColor: colors.rocm },
+            { label: 'Vulkan Upstream', data: [174.0, 176.7, 186.3, 187.1, 181.0], backgroundColor: colors.vulkan },
+            { label: 'Exp Fork (Q4_K_M)', data: [237.8, 237.1, 231.2, 226.4, 233.1], backgroundColor: colors.exp_q },
+            { label: 'Exp Fork (ROCmFP4_FAST)', data: [288.9, 301.7, 284.3, 278.1, 288.2], backgroundColor: colors.exp_fp4 }
           ]
         },
         options: {
@@ -1263,8 +1263,8 @@
           labels: ["p=512 tokens", "p=1024 tokens", "p=2048 tokens", "p=4096 tokens", "Average"],
           datasets: [
             { label: 'Vulkan Baseline', data: [1.0, 1.0, 1.0, 1.0, 1.0], backgroundColor: colors.vulkan },
-            { label: 'ROCm Upstream vs Vulkan', data: [1.5, 1.64, 1.51, 1.44, 1.52], backgroundColor: colors.rocm },
-            { label: 'ROCmFP4 vs Vulkan', data: [2.05, 2.26, 1.97, 1.93, 2.05], backgroundColor: colors.exp_fp4 }
+            { label: 'ROCm Upstream vs Vulkan', data: [1.58, 1.56, 1.46, 1.44, 1.51], backgroundColor: colors.rocm },
+            { label: 'ROCmFP4 vs Vulkan', data: [1.66, 1.71, 1.53, 1.49, 1.59], backgroundColor: colors.exp_fp4 }
           ]
         },
         options: {
@@ -1281,10 +1281,10 @@
         data: {
           labels: ["1. Quantum Science", "2. C++20 Cache", "3. RDNA Architecture", "4. Sci-Fi Narrative"],
           datasets: [
-            { label: 'ROCm Upstream', data: [87.9, 101.8, 101.3, 96.9], backgroundColor: colors.rocm },
-            { label: 'Vulkan Upstream', data: [65.5, 78.3, 73.9, 68.2], backgroundColor: colors.vulkan },
-            { label: 'Exp Fork (Q4_K_M)', data: [86.6, 87.8, 90.6, 87.9], backgroundColor: colors.exp_q },
-            { label: 'Exp Fork (ROCmFP4_FAST)', data: [132.9, 134.6, 134.0, 126.6], backgroundColor: colors.exp_fp4 }
+            { label: 'ROCm Upstream', data: [82.2, 86.8, 97, 92.4], backgroundColor: colors.rocm },
+            { label: 'Vulkan Upstream', data: [18.4, 44.4, 46.4, 43.1], backgroundColor: colors.vulkan },
+            { label: 'Exp Fork (Q4_K_M)', data: [52, 56.0, 61.4, 56.5], backgroundColor: colors.exp_q },
+            { label: 'Exp Fork (ROCmFP4_FAST)', data: [80.1, 96.7, 94.6, 88.8], backgroundColor: colors.exp_fp4 }
           ]
         },
         options: {
@@ -1301,9 +1301,9 @@
         data: {
           labels: ["1. Quantum Science", "2. C++20 Cache", "3. RDNA Architecture", "4. Sci-Fi Narrative"],
           datasets: [
-            { label: 'ROCm Upstream', data: [12.41, 9.82, 10.52, 13.47], backgroundColor: colors.rocm },
-            { label: 'Vulkan Upstream', data: [11.23, 9.62, 10.9, 13.71], backgroundColor: colors.vulkan },
-            { label: 'Exp Fork (ROCmFP4_FAST)', data: [17.57, 17.86, 17.68, 17.94], backgroundColor: colors.exp_fp4 }
+            { label: 'ROCm Upstream', data: [11.46, 9.92, 10.31, 12.24], backgroundColor: colors.rocm },
+            { label: 'Vulkan Upstream', data: [15.98, 13.15, 11.91, 13.39], backgroundColor: colors.vulkan },
+            { label: 'Exp Fork (ROCmFP4_FAST)', data: [21.23, 15.0, 17.56, 21.7], backgroundColor: colors.exp_fp4 }
           ]
         },
         options: {

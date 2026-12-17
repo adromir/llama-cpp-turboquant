@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
 // Fused chunked kernel for GGML_OP_GATED_DELTA_NET prefill (n_tokens > 1, K == 1, non-KDA).
 //
 // The chunked recurrence is sequential in the state, so it runs as TWO launches (see the .cu):

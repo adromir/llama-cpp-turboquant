@@ -1,4 +1,6 @@
 #pragma once
+
+#include "common-context.cuh"
 #include "common.cuh"
 
 // Batched copy (RDNA4; GGML_CUDA_FUSE_CPY_BATCH=0 turns it off): runs a run of consecutive f32 GGML_OP_CPY nodes that

@@ -12,15 +12,12 @@ list(APPEND CMAKE_PREFIX_PATH  ${ROCM_PATH})
 list(APPEND CMAKE_PREFIX_PATH "${ROCM_PATH}/lib64/cmake")
 
 if (NOT DEFINED CMAKE_HIP_FLAGS_DEBUG)
-    set(CMAKE_HIP_FLAGS_DEBUG "-g -O2")
+    set(CMAKE_HIP_FLAGS_DEBUG "-g -Xarch_device -O2 -Xarch_host -O0")
 endif()
 
-# On Windows, we use Clang as the CXX compiler to compile HIP files
+# CMake on Windows doesn't support the HIP language yet
 if (WIN32)
-    set(CXX_IS_HIPCC FALSE)
-    if (NOT CMAKE_HIP_COMPILER)
-        set(CMAKE_HIP_COMPILER "${ROCM_PATH}/bin/clang++.exe")
-    endif()
+    set(CXX_IS_HIPCC TRUE)
 else()
     string(REGEX MATCH "hipcc(\.bat)?$" CXX_IS_HIPCC "${CMAKE_CXX_COMPILER}")
 endif()
@@ -49,19 +46,13 @@ endif()
 find_package(hip     REQUIRED)
 find_package(hipblas REQUIRED)
 find_package(rocblas REQUIRED)
-find_package(hipblaslt QUIET)
-
-if (hipblaslt_FOUND)
-    message(STATUS "hipBLASLt found, enabling high-performance GEMM backend")
-    add_compile_definitions(GGML_USE_HIPBLASLT)
-endif()
 
 if (GGML_HIP_RCCL)
     find_package(rccl REQUIRED)
 endif()
 
-if (${hip_VERSION} VERSION_LESS 6.1)
-    message(FATAL_ERROR "At least ROCM/HIP V6.1 is required")
+if (${hip_VERSION} VERSION_LESS 6.3)
+    message(FATAL_ERROR "At least ROCM/HIP V6.3 is required")
 endif()
 
 message(STATUS "HIP and hipBLAS found")
@@ -70,77 +61,19 @@ file(GLOB   GGML_HEADERS_ROCM "../ggml-cuda/*.cuh")
 list(APPEND GGML_HEADERS_ROCM "../../include/ggml-cuda.h")
 
 file(GLOB   GGML_SOURCES_ROCM "../ggml-cuda/*.cu")
-file(GLOB   SRCS "../ggml-cuda/template-instances/fattn-tile*.cu")
-# Exclude D>=576 tile kernels: exceed HIP local memory limit (67584 > 65536)
-list(FILTER SRCS EXCLUDE REGEX "dkq640")
-list(APPEND GGML_SOURCES_ROCM ${SRCS})
-file(GLOB   SRCS "../ggml-cuda/template-instances/fattn-mma*.cu")
-list(APPEND GGML_SOURCES_ROCM ${SRCS})
+list(FILTER GGML_SOURCES_ROCM EXCLUDE REGEX "moe-cache\\.cu$")
 file(GLOB   SRCS "../ggml-cuda/template-instances/mmq*.cu")
 list(APPEND GGML_SOURCES_ROCM ${SRCS})
 file(GLOB   SRCS "../ggml-cuda/template-instances/mmf*.cu")
 list(APPEND GGML_SOURCES_ROCM ${SRCS})
 
-if (GGML_CUDA_FA_ALL_QUANTS)
-    file(GLOB   SRCS "../ggml-cuda/template-instances/fattn-vec*.cu")
-    list(APPEND GGML_SOURCES_ROCM ${SRCS})
-    add_compile_definitions(GGML_CUDA_FA_ALL_QUANTS)
-else()
-    list(APPEND GGML_SOURCES_ROCM
-        ../ggml-cuda/template-instances/fattn-vec-instance-f16-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q4_0-q4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-f16-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-bf16-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-bf16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-bf16-bf16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-f16-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-bf16-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-bf16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo3_0-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo3_0-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-f16-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo3_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo2_0-turbo2_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo2_0-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-turbo2_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-f16-turbo2_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo2_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo3_0-turbo2_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo2_0-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo4_0-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo4_0-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-f16-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo4_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo4_0-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo3_0-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo4_0-turbo2_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo2_0-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q4_0_rocmfp4-q4_0_rocmfp4.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q4_0_rocmfp4_fast-q4_0_rocmfp4_fast.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q3_0_rocmfpx-q3_0_rocmfpx.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q6_0_rocmfpx-q6_0_rocmfpx.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0_rocmfpx-q8_0_rocmfpx.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo6_0-turbo6_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo6_0-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo6_0-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo6_0-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo6_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo6_0-turbo5_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-turbo6_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo5_0-turbo5_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo5_0-turbo3_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo5_0-turbo4_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo5_0-q8_0.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-turbo5_0-f16.cu
-        ../ggml-cuda/template-instances/fattn-vec-instance-q8_0-turbo5_0.cu)
-endif()
-
-list(APPEND GGML_SOURCES_ROCM ../../rocmfp4/rocmfp4_hip.cu)
+ggml_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR}/../ggml-cuda SRCS)
+list(APPEND GGML_SOURCES_ROCM ${SRCS})
+file(GLOB TURBO_FA_SRCS
+    "../ggml-cuda/template-instances/fattn-vec-instance-*turbo*.cu"
+    "../ggml-cuda/template-instances/fattn-vec-instance-*rocm*.cu"
+)
+list(APPEND GGML_SOURCES_ROCM ${TURBO_FA_SRCS})
 
 ggml_add_backend_library(ggml-hip
                          ${GGML_HEADERS_ROCM}
@@ -153,10 +86,6 @@ if (NOT GGML_BACKEND_DL)
 endif()
 
 add_compile_definitions(GGML_USE_HIP)
-
-if (WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(ggml-hip PRIVATE -Xclang -fno-cuda-host-device-constexpr)
-endif()
 
 if (GGML_CUDA_FORCE_MMQ)
     add_compile_definitions(GGML_CUDA_FORCE_MMQ)
@@ -176,10 +105,6 @@ endif()
 
 if (GGML_HIP_NO_VMM)
     add_compile_definitions(GGML_HIP_NO_VMM)
-endif()
-
-if (GGML_HIP_ROCWMMA_FATTN)
-    add_compile_definitions(GGML_HIP_ROCWMMA_FATTN)
 endif()
 
 if (NOT GGML_HIP_MMQ_MFMA)
@@ -219,6 +144,3 @@ if (GGML_HIP_RCCL)
 endif()
 
 target_link_libraries(ggml-hip PRIVATE ggml-base hip::host roc::rocblas roc::hipblas)
-if (hipblaslt_FOUND)
-    target_link_libraries(ggml-hip PRIVATE roc::hipblaslt)
-endif()

@@ -38,6 +38,7 @@ struct llama_file {
     void write_u32(uint32_t val) const;
 
     size_t read_alignment() const;
+    const char * path() const;
     bool has_direct_io() const;
 private:
     struct impl;
@@ -57,15 +58,6 @@ struct llama_mmap {
     void * addr() const;
 
     void unmap_fragment(size_t first, size_t last);
-
-    // true if [ptr, ptr + len) is inside this mapping
-    bool contains(const void * ptr, size_t len) const;
-
-    // start reading the given rows of a tensor in this mapping, in one batch.
-    // lazy ranges are MADV_RANDOM, which turns kernel readahead off, so without this a
-    // sparse gather costs one synchronous fault per row. hints only, never changes results.
-    void prefetch_rows(const void * base, size_t stride, size_t row_size,
-                       const int32_t * rows, size_t n_rows) const;
 
     static const bool SUPPORTED;
 
@@ -97,5 +89,3 @@ using llama_memory_ranges = std::vector<llama_memory_range>;
 
 // Prefetch the host pages covering these memory ranges.
 void llama_prefetch(llama_memory_ranges mr);
-
-size_t llama_path_max();

@@ -1,3 +1,4 @@
+#include "common-fastdiv.cuh"
 #if defined(GGML_USE_HIP) && defined(__HIP_PLATFORM_AMD__)
 
 // ---------------------------------------------------------------------------------------------

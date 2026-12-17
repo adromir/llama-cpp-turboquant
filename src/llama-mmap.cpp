@@ -5,7 +5,7 @@
 #include "ggml.h"
 
 #include <cstring>
-#include <climits>
+#include <cstdlib>
 #include <stdexcept>
 #include <cerrno>
 #include <algorithm>
@@ -29,10 +29,8 @@
     #ifndef NOMINMAX
         #define NOMINMAX
     #endif
+    #include <malloc.h>
     #include <windows.h>
-    #ifndef PATH_MAX
-        #define PATH_MAX MAX_PATH
-    #endif
     #include <io.h>
 #endif
 
@@ -67,7 +65,10 @@ static std::string llama_format_win_err(DWORD err) {
 
 struct llama_file::impl {
 #if defined(_WIN32)
-    HANDLE fp_win32;
+    // Keep the buffered handle as the logical cursor; the direct handle only issues aligned I/O.
+    HANDLE fp_win32        = INVALID_HANDLE_VALUE;
+    HANDLE fp_win32_direct = INVALID_HANDLE_VALUE;
+
     std::string GetErrorMessageWin32(DWORD error_code) const {
         std::string ret;
         LPSTR lpMsgBuf = NULL;
@@ -80,13 +81,93 @@ struct llama_file::impl {
             LocalFree(lpMsgBuf);
         }
 
+        while (!ret.empty() && (ret.back() == '\r' || ret.back() == '\n')) {
+            ret.pop_back();
+        }
+
         return ret;
     }
 
-    impl(const char * fname, const char * mode, [[maybe_unused]] const bool use_direct_io = false) {
-        fp = ggml_fopen(fname, mode);
+    impl(const char * fname, const char * mode, const bool use_direct_io = false) : fname(fname) {
+        init_buffered_io(mode);
+        if (use_direct_io && std::strcmp(mode, "rb") == 0) {
+            DWORD error = ERROR_SUCCESS;
+            if (!init_direct_io(error)) {
+                LLAMA_LOG_WARN("Failed to open file '%s' with unbuffered I/O: %s. Falling back to buffered I/O\n",
+                               fname, GetErrorMessageWin32(error).c_str());
+            }
+        }
+    }
+
+    bool init_direct_io(DWORD& error) {
+        error = ERROR_SUCCESS;
+        alignment = 1;
+
+        fp_win32_direct = ReOpenFile(
+            fp_win32,
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_NO_BUFFERING);
+
+        if (fp_win32_direct == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+            return false;
+        }
+
+        const bool ok = [&]() -> bool {
+#if defined(NTDDI_VERSION) && defined(NTDDI_WIN8) && (NTDDI_VERSION >= NTDDI_WIN8)
+            FILE_STORAGE_INFO storage_info{};
+            if (!GetFileInformationByHandleEx(
+                    fp_win32_direct,
+                    FileStorageInfo,
+                    &storage_info,
+                    static_cast<DWORD>(sizeof(storage_info)))) {
+                error = GetLastError();
+                return false;
+            }
+
+            alignment = std::max<size_t>({
+                static_cast<size_t>(storage_info.LogicalBytesPerSector),
+                static_cast<size_t>(storage_info.PhysicalBytesPerSectorForAtomicity),
+                static_cast<size_t>(storage_info.PhysicalBytesPerSectorForPerformance),
+                static_cast<size_t>(storage_info.FileSystemEffectivePhysicalBytesPerSectorForAtomicity)
+            });
+#else
+            error = ERROR_NOT_SUPPORTED;
+            return false;
+#endif
+            // Required for bit-mask rounding and aligned allocation schemes.
+            if (alignment <= 1 || (alignment & (alignment - 1)) != 0) {
+                error = ERROR_NOT_SUPPORTED;
+                return false;
+            }
+
+            // ReOpenFile creates a distinct handle; explicitly start direct I/O at offset 0.
+            LARGE_INTEGER zero{};
+            if (!SetFilePointerEx(fp_win32_direct, zero, nullptr, FILE_BEGIN)) {
+                error = GetLastError();
+                return false;
+            }
+
+            return true;
+        }();
+
+        if (!ok) {
+            CloseHandle(fp_win32_direct);
+            fp_win32_direct = INVALID_HANDLE_VALUE;
+            alignment = 1;
+            return false;
+        }
+
+        LLAMA_LOG_INFO("%s: file '%s' opened with unbuffered I/O (alignment: %zu bytes)\n",
+                       __func__, fname.c_str(), alignment);
+        return true;
+    }
+
+    void init_buffered_io(const char * mode) {
+        fp = ggml_fopen(fname.c_str(), mode);
         if (fp == NULL) {
-            throw std::runtime_error(format("failed to open %s: %s", fname, strerror(errno)));
+            throw std::runtime_error(format("failed to open %s: %s", fname.c_str(), strerror(errno)));
         }
         fp_win32 = (HANDLE) _get_osfhandle(_fileno(fp));
         seek(0, SEEK_END);
@@ -94,7 +175,7 @@ struct llama_file::impl {
         seek(0, SEEK_SET);
     }
 
-    impl(FILE * file) : owns_fp(false) {
+    impl(FILE * file) : fname("(file*)"), owns_fp(false) {
         fp = file;
         fp_win32 = (HANDLE) _get_osfhandle(_fileno(fp));
         seek(0, SEEK_END);
@@ -107,7 +188,7 @@ struct llama_file::impl {
         li.QuadPart = 0;
         BOOL ret = SetFilePointerEx(fp_win32, li, &li, FILE_CURRENT);
         if (!ret) {
-            throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
+            throw std::runtime_error(format("tell error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
         }
 
         return li.QuadPart;
@@ -122,24 +203,159 @@ struct llama_file::impl {
         li.QuadPart = offset;
         BOOL ret = SetFilePointerEx(fp_win32, li, NULL, whence);
         if (!ret) {
-            throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
+            throw std::runtime_error(format("seek error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
         }
     }
 
-    void read_raw(void * ptr, size_t len) {
-        size_t bytes_read = 0;
-        while (bytes_read < len) {
-            size_t chunk_size = std::min<size_t>(len - bytes_read, 64*1024*1024);
-            DWORD chunk_read = 0;
-            BOOL result = ReadFile(fp_win32, reinterpret_cast<char*>(ptr) + bytes_read, chunk_size, &chunk_read, NULL);
-            if (!result) {
-                throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
+    void read_raw_unsafe(void * ptr, size_t len) {
+        if (len == 0) {
+            return;
+        }
+
+        const size_t read_offset = tell();
+        if (read_offset > size) {
+            throw std::runtime_error("unexpectedly reached end of file");
+        }
+
+        if (!has_direct_io()) {
+            const size_t read_size = std::min(len, size - read_offset);
+            size_t bytes_read = 0;
+            while (bytes_read < read_size) {
+                const DWORD to_read = (DWORD) std::min<size_t>(read_size - bytes_read, MAXDWORD);
+                DWORD chunk_read = 0;
+                BOOL result = ReadFile(fp_win32, reinterpret_cast<char *>(ptr) + bytes_read,
+                                       to_read, &chunk_read, NULL);
+                if (!result) {
+                    throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
+                }
+                if (chunk_read < to_read) {
+                    throw std::runtime_error("unexpectedly reached end of file");
+                }
+
+                bytes_read += chunk_read;
             }
-            if (chunk_read < chunk_size || chunk_read == 0) {
-                throw std::runtime_error("unexpectedly reached end of file");
+            return;
+        }
+
+        DWORD error = ERROR_SUCCESS;
+        if ((read_offset & (alignment - 1)) != 0 ||
+            (len & (alignment - 1)) != 0 ||
+            (reinterpret_cast<uintptr_t>(ptr) & (alignment - 1)) != 0) {
+            error = ERROR_INVALID_PARAMETER;
+        } else {
+            LARGE_INTEGER li;
+            li.QuadPart = read_offset;
+            if (!SetFilePointerEx(fp_win32_direct, li, NULL, FILE_BEGIN)) {
+                error = GetLastError();
+            }
+        }
+
+        size_t bytes_read = 0;
+        const size_t max_read_size = (size_t) MAXDWORD & ~(alignment - 1);
+        while (error == ERROR_SUCCESS && bytes_read < len) {
+            const DWORD to_read = (DWORD) std::min(len - bytes_read, max_read_size);
+            DWORD chunk_read = 0;
+            BOOL result = ReadFile(fp_win32_direct, reinterpret_cast<char *>(ptr) + bytes_read,
+                                   to_read, &chunk_read, NULL);
+            if (!result) {
+                error = GetLastError();
+                if (error == ERROR_HANDLE_EOF && bytes_read == size - read_offset) {
+                    error = ERROR_SUCCESS;
+                    break;
+                }
+                break;
             }
 
             bytes_read += chunk_read;
+            if (chunk_read < to_read) {
+                if (bytes_read == size - read_offset) {
+                    break;
+                }
+                error = ERROR_HANDLE_EOF;
+            }
+        }
+
+        if (error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_USER_BUFFER || error == ERROR_NOACCESS) {
+            LLAMA_LOG_WARN("%s: file '%s' falling back to buffered I/O due to %s\n",
+                           __func__, fname.c_str(), GetErrorMessageWin32(error).c_str());
+            CloseHandle(fp_win32_direct);
+            fp_win32_direct = INVALID_HANDLE_VALUE;
+            alignment = 1;
+            seek(read_offset, SEEK_SET);
+            read_raw_unsafe(ptr, len);
+            return;
+        }
+        if (error != ERROR_SUCCESS) {
+            throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(error).c_str()));
+        }
+
+        seek(len > size - read_offset ? size : read_offset + len, SEEK_SET);
+    }
+
+    void read_aligned_chunk(void * dest, size_t len) {
+        if (len == 0) {
+            return;
+        }
+
+        const size_t offset = tell();
+        if (offset > size || len > size - offset) {
+            throw std::runtime_error("unexpectedly reached end of file");
+        }
+
+        const size_t aligned_offset = offset & ~(alignment - 1);
+        const size_t offset_from_alignment = offset - aligned_offset;
+        const size_t bytes_to_read = (offset_from_alignment + len + alignment - 1) & ~(alignment - 1);
+        const size_t buffer_size = std::min<size_t>(bytes_to_read, LLAMA_DIRECT_IO_BUFFER_SIZE);
+
+        struct aligned_buffer_deleter {
+            void operator()(void * p) const { _aligned_free(p); }
+        };
+        std::unique_ptr<void, aligned_buffer_deleter> buffer(_aligned_malloc(buffer_size, alignment));
+        if (!buffer) {
+            LLAMA_LOG_WARN("%s: Falling back to buffered I/O due to %s\n",
+                           __func__, GetErrorMessageWin32(ERROR_NOT_ENOUGH_MEMORY).c_str());
+            CloseHandle(fp_win32_direct);
+            fp_win32_direct = INVALID_HANDLE_VALUE;
+            alignment = 1;
+            seek(offset, SEEK_SET);
+            read_raw_unsafe(dest, len);
+            return;
+        }
+
+        seek(aligned_offset, SEEK_SET);
+
+        size_t skip   = offset_from_alignment;
+        size_t copied = 0;
+        for (size_t done = 0; done < bytes_to_read; ) {
+            const size_t n = std::min(buffer_size, bytes_to_read - done);
+            read_raw_unsafe(buffer.get(), n);
+
+            const size_t chunk_skip = std::min(skip, n);
+            const size_t count = std::min(n - chunk_skip, len - copied);
+            memcpy(reinterpret_cast<char *>(dest) + copied, reinterpret_cast<char *>(buffer.get()) + chunk_skip, count);
+
+            copied += count;
+            skip   -= chunk_skip;
+            done   += n;
+        }
+
+        seek(offset + len, SEEK_SET);
+    }
+
+    void read_raw(void * ptr, size_t len) {
+        if (len == 0) {
+            return;
+        }
+
+        const size_t offset = tell();
+        if (offset > size || len > size - offset) {
+            throw std::runtime_error("unexpectedly reached end of file");
+        }
+
+        if (has_direct_io()) {
+            read_aligned_chunk(ptr, len);
+        } else {
+            read_raw_unsafe(ptr, len);
         }
     }
 
@@ -152,7 +368,7 @@ struct llama_file::impl {
     void write_raw(const void * ptr, size_t len) const {
         size_t bytes_written = 0;
         while (bytes_written < len) {
-            size_t chunk_size = std::min<size_t>(len - bytes_written, 64*1024*1024);
+            size_t chunk_size = std::min<size_t>(len - bytes_written, LLAMA_DIRECT_IO_BUFFER_SIZE);
             DWORD chunk_written = 0;
             BOOL result = WriteFile(fp_win32, reinterpret_cast<char const*>(ptr) + bytes_written, chunk_size, &chunk_written, NULL);
             if (!result) {
@@ -171,23 +387,29 @@ struct llama_file::impl {
     }
 
     bool has_direct_io() const {
-        return true;
+        return fp_win32_direct != INVALID_HANDLE_VALUE && alignment > 1;
     }
 
     ~impl() {
+        if (fp_win32_direct != INVALID_HANDLE_VALUE) {
+            CloseHandle(fp_win32_direct);
+        }
         if (fp && owns_fp) {
             std::fclose(fp);
         }
     }
+    std::string fname;
 #else
     impl(const char * fname, const char * mode, [[maybe_unused]] const bool use_direct_io = false) : fname(fname) {
 #ifdef __linux__
         // Try unbuffered I/O for read only
         if (use_direct_io && std::strcmp(mode, "rb") == 0) {
             if (init_fd()) {
+                LLAMA_LOG_INFO("%s: file '%s' opened with direct I/O (alignment: %zu bytes)\n",
+                               __func__, fname, alignment);
                 return;
             }
-            LLAMA_LOG_WARN("Failed to open file '%s' with error: %s. Falling back to buffered I/O",
+            LLAMA_LOG_WARN("Failed to open file '%s' with unbuffered I/O: %s. Falling back to buffered I/O\n",
                            fname, strerror(errno));
         }
 #endif
@@ -267,8 +489,8 @@ struct llama_file::impl {
         }
         errno = 0;
         if (fd == -1) {
-            const size_t curr_off = tell();
-            const size_t to_read = std::min(len, size - curr_off);
+            const size_t read_offset = tell();
+            const size_t to_read = std::min(len, size - read_offset);
 
             std::size_t ret = std::fread(ptr, to_read, 1, fp);
             if (ferror(fp)) {
@@ -285,24 +507,23 @@ struct llama_file::impl {
 
                 if (ret == -1) {
                     if (errno == EINTR) {
-                        continue;  // Interrupted by signal, retry
+                        continue;
                     }
-                    // Fallback to std::fread in case the DMA controller cannot access the buffer
-                    if (errno == EFAULT || errno == EINVAL) {
-                        LLAMA_LOG_WARN("%s: Falling back to buffered IO due to %s\n", __func__, strerror(errno));
-                        auto curr_off = tell();
+                    if (errno == EFAULT || errno == EINVAL || errno == EIO) {
+                        LLAMA_LOG_WARN("%s: file '%s' falling back to buffered I/O due to %s\n",
+                                       __func__, fname.c_str(), strerror(errno));
+                        const size_t read_offset = tell();
                         close(fd);
                         fd = -1;
                         alignment = 1;
                         init_fp("rb");
-                        seek(curr_off, SEEK_SET);
-                        read_raw_unsafe(ptr, len);
+                        seek(read_offset, SEEK_SET);
+                        read_raw_unsafe(static_cast<char *>(ptr) + bytes_read, to_read);
                         return;
                     }
                     throw std::runtime_error(format("read error: %s", strerror(errno)));
                 }
                 if (ret == 0) {
-                    // EOF: allow if this read was only pulling alignment padding past file end
                     off_t pos = lseek(fd, 0, SEEK_CUR);
                     if (pos != -1 && (size_t) pos == size) {
                         std::memset(reinterpret_cast<char *>(ptr) + bytes_read, 0, len - bytes_read);
@@ -316,11 +537,11 @@ struct llama_file::impl {
         }
     }
 
-    void read_aligned_chunk(void * dest, size_t size) {
+    void read_aligned_chunk(void * dest, size_t len) {
         size_t offset = tell();
         off_t aligned_offset = offset & ~(alignment - 1);
         off_t offset_from_alignment = offset - aligned_offset;
-        size_t bytes_to_read = (offset_from_alignment + size + alignment - 1) & ~(alignment - 1);
+        size_t bytes_to_read = (offset_from_alignment + len + alignment - 1) & ~(alignment - 1);
 
         // stage through a bounded buffer, so that a large tensor is not held in memory twice while it loads
         const size_t buffer_size = std::min<size_t>(bytes_to_read, LLAMA_DIRECT_IO_BUFFER_SIZE);
@@ -328,7 +549,15 @@ struct llama_file::impl {
         void * raw_buffer = nullptr;
         int ret = posix_memalign(&raw_buffer, alignment, buffer_size);
         if (ret != 0) {
-            throw std::runtime_error(format("posix_memalign failed with error %d", ret));
+            LLAMA_LOG_WARN("%s: file '%s' falling back to buffered I/O due to %s\n",
+                           __func__, fname.c_str(), strerror(ret));
+            close(fd);
+            fd = -1;
+            alignment = 1;
+            init_fp("rb");
+            seek(offset, SEEK_SET);
+            read_raw_unsafe(dest, len);
+            return;
         }
 
         struct aligned_buffer_deleter {
@@ -344,13 +573,15 @@ struct llama_file::impl {
             const size_t n = std::min(buffer_size, bytes_to_read - done);
             read_raw_unsafe(buffer.get(), n);
 
-            const size_t count = std::min(n - skip, size - copied);
+            const size_t count = std::min(n - skip, len - copied);
             memcpy(reinterpret_cast<char *>(dest) + copied, reinterpret_cast<char *>(buffer.get()) + skip, count);
 
             copied += count;
             skip    = 0;
             done   += n;
         }
+
+        seek(offset + len, SEEK_SET);
     }
 
     void read_raw(void * ptr, size_t len) {
@@ -389,7 +620,7 @@ struct llama_file::impl {
     ~impl() {
         if (fd != -1) {
             close(fd);
-        } else if (owns_fp) {
+        } else if (fp && owns_fp) {
             std::fclose(fp);
         }
     }
@@ -421,6 +652,8 @@ size_t llama_file::size() const { return pimpl->size; }
 size_t llama_file::read_alignment() const { return pimpl->read_alignment(); }
 bool llama_file::has_direct_io() const { return pimpl->has_direct_io(); }
 
+const char * llama_file::path() const { return pimpl->fname.c_str(); }
+
 int llama_file::file_id() const {
 #ifdef _WIN32
     return _fileno(pimpl->fp);
@@ -438,11 +671,7 @@ int llama_file::file_id() const {
 
 void llama_file::seek(size_t offset, int whence) const { pimpl->seek(offset, whence); }
 void llama_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
-#ifdef _WIN32
-void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
-#else
 void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
-#endif
 
 uint32_t llama_file::read_u32() { return pimpl->read_u32(); }
 
@@ -452,56 +681,6 @@ void llama_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
 // llama_mmap
 
 #if defined(_POSIX_MAPPED_FILES) || defined(_WIN32)
-static size_t llama_mmap_page_size() {
-#if defined(_WIN32)
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    return (size_t) si.dwPageSize;
-#else
-    return (size_t) sysconf(_SC_PAGESIZE);
-#endif
-}
-
-// the pages the given rows fall on, merged into runs. rows are smaller than a page and
-// repeat within a batch, so this turns a hint per row into a hint per page.
-static llama_mmap::ranges llama_mmap_row_pages(
-        size_t base_off, size_t stride, size_t row_size, size_t map_size,
-        const int32_t * rows, size_t n_rows, size_t page_size) {
-    std::vector<size_t> pages;
-    pages.reserve(n_rows);
-
-    for (size_t i = 0; i < n_rows; ++i) {
-        if (rows[i] < 0) {
-            continue;
-        }
-        const size_t first = base_off + (size_t) rows[i] * stride;
-        const size_t last  = first + row_size;
-        // an unexpected index must not turn into a hint outside the mapping
-        if (row_size == 0 || last > map_size || last < first) {
-            continue;
-        }
-        for (size_t p = first / page_size; p <= (last - 1) / page_size; ++p) {
-            pages.push_back(p);
-        }
-    }
-
-    std::sort(pages.begin(), pages.end());
-    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
-
-    llama_mmap::ranges res;
-    for (size_t i = 0; i < pages.size(); ) {
-        size_t j = i + 1;
-        while (j < pages.size() && pages[j] == pages[j - 1] + 1) {
-            ++j;
-        }
-        const size_t off = pages[i] * page_size;
-        res.emplace_back(off, off + std::min((pages[j - 1] - pages[i] + 1) * page_size, map_size - off));
-        i = j;
-    }
-
-    return res;
-}
-
 // merge `ranges` and return their complement within [0, limit)
 static llama_mmap::ranges ranges_complement(llama_mmap::ranges ranges, size_t limit) {
     llama_mmap::ranges res;
@@ -734,60 +913,6 @@ void * llama_mmap::addr() const { return pimpl->addr; }
 
 void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
 
-bool llama_mmap::contains(const void * ptr, size_t len) const {
-    const char * addr = (const char *) pimpl->addr;
-    const char * p    = (const char *) ptr;
-    return addr != nullptr && p >= addr && p + len <= addr + pimpl->size;
-}
-
-void llama_mmap::prefetch_rows(const void * base, size_t stride, size_t row_size,
-                               const int32_t * rows, size_t n_rows) const {
-#if defined(_POSIX_MAPPED_FILES) || defined(_WIN32)
-    const size_t base_off = (const char *) base - (const char *) pimpl->addr;
-    const auto ranges = llama_mmap_row_pages(base_off, stride, row_size, pimpl->size,
-                                             rows, n_rows, llama_mmap_page_size());
-#endif
-
-#if defined(_POSIX_MAPPED_FILES)
-    for (const auto & range : ranges) {
-        // unchecked: a failed hint only costs the fault it would have avoided
-        posix_madvise((char *) pimpl->addr + range.first, range.second - range.first,
-                      POSIX_MADV_WILLNEED);
-    }
-#elif defined(_WIN32)
-    #if _WIN32_WINNT >= 0x602
-    // PrefetchVirtualMemory takes all ranges in one call, which is the batching we want
-    BOOL (WINAPI *pPrefetchVirtualMemory) (HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
-    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
-
-    pPrefetchVirtualMemory = (decltype(pPrefetchVirtualMemory))(void *) GetProcAddress(hKernel32, "PrefetchVirtualMemory");
-    if (!pPrefetchVirtualMemory) {
-        return;
-    }
-
-    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
-    entries.reserve(ranges.size());
-    for (const auto & range : ranges) {
-        WIN32_MEMORY_RANGE_ENTRY e;
-        e.VirtualAddress = (char *) pimpl->addr + range.first;
-        e.NumberOfBytes  = (SIZE_T) (range.second - range.first);
-        entries.push_back(e);
-    }
-
-    if (!entries.empty()) {
-        // unchecked, same as the POSIX branch
-        pPrefetchVirtualMemory(GetCurrentProcess(), (ULONG_PTR) entries.size(), entries.data(), 0);
-    }
-    #endif
-#else
-    GGML_UNUSED(base);
-    GGML_UNUSED(stride);
-    GGML_UNUSED(row_size);
-    GGML_UNUSED(rows);
-    GGML_UNUSED(n_rows);
-#endif
-}
-
 #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
 const bool llama_mmap::SUPPORTED  = true;
 #else
@@ -938,7 +1063,7 @@ const bool llama_mlock::SUPPORTED = false;
 #endif
 
 void llama_prefetch(llama_memory_ranges mr) {
-#if defined(__linux__) || (defined(_WIN32) && _WIN32_WINNT >= 0x602)
+#if defined(__linux__) || defined(__APPLE__) || (defined(_WIN32) && _WIN32_WINNT >= 0x602)
     if (mr.empty()) {
         return;
     }
@@ -968,22 +1093,7 @@ void llama_prefetch(llama_memory_ranges mr) {
     });
 
     uintptr_t begin = 0, end = 0;
-#if defined(_WIN32)
-    // collect the mr and prefetch them in one call, so the reads can be issued concurrently
-    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
-    auto prefetch = [&]() {
-        entries.push_back({ (PVOID) begin, (SIZE_T) (end - begin) });
-        return true;
-    };
-#else
-    auto prefetch = [&]() {
-        if (madvise((void *) begin, end - begin, MADV_WILLNEED) != 0) {
-            LLAMA_LOG_WARN("llama_prefetch: madvise(MADV_WILLNEED) failed: %s\n", strerror(errno));
-            return false;
-        }
-        return true;
-    };
-#endif
+    size_t n_ranges = 0;
     for (const auto & range : mr) {
         if (!range.addr || range.size == 0) {
             continue;
@@ -992,9 +1102,7 @@ void llama_prefetch(llama_memory_ranges mr) {
         const uintptr_t first = pointer / page * page;
         const uintptr_t last = (pointer + range.size + page - 1) / page * page;
         if (end && first > end) {
-            if (!prefetch()) {
-                return;
-            }
+            mr[n_ranges++] = { (const void *) begin, end - begin };
             end = 0;
         }
         if (!end) {
@@ -1003,19 +1111,30 @@ void llama_prefetch(llama_memory_ranges mr) {
         end = std::max(end, last);
     }
     if (end) {
-        prefetch();
+        mr[n_ranges++] = { (const void *) begin, end - begin };
     }
+    mr.resize(n_ranges);
 #if defined(_WIN32)
+    // prefetch the merged ranges in one call, so the reads can be issued concurrently
+    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
+    entries.reserve(mr.size());
+    for (const auto & range : mr) {
+        entries.push_back({ const_cast<PVOID>(range.addr), (SIZE_T) range.size });
+    }
     if (!entries.empty() && !pPrefetchVirtualMemory(GetCurrentProcess(), (ULONG_PTR) entries.size(), entries.data(), 0)) {
         LLAMA_LOG_WARN("llama_prefetch: PrefetchVirtualMemory failed: %s\n",
                 llama_format_win_err(GetLastError()).c_str());
+    }
+#else
+    for (const auto & range : mr) {
+        // TODO: in a follow-up, use posix_madvise(.., POSIX_MADV_WILLNEED) to match the rest of this file
+        if (madvise(const_cast<void *>(range.addr), range.size, MADV_WILLNEED) != 0) {
+            LLAMA_LOG_WARN("llama_prefetch: madvise(MADV_WILLNEED) failed: %s\n", strerror(errno));
+            return;
+        }
     }
 #endif
 #else
     GGML_UNUSED(mr);
 #endif
-}
-
-size_t llama_path_max() {
-    return PATH_MAX;
 }

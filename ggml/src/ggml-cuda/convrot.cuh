@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common-context.cuh"
+
 #include "common.cuh"
 
 // Rotates f32 rows in groups of QK8_CR with the normalized Kronecker-Hadamard

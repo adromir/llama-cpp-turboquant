@@ -1,7 +1,17 @@
+#pragma once
+
 #include "common.cuh"
+#include "rocmfp4.h"
+#include "rocmfpx.h"
+#include "common-float.cuh"
 #include "convert.cuh"
 #include "turbo-quant.cuh"
 #include "../../rocmfp4/rocmfp4_hip_scale.cuh"
+
+typedef void (*dequantize_kernel_t)(const void * vx, const int64_t ib, const int iqs, float2 & v);
+
+template<typename dst_t>
+using dequantize_kq_t = void (*)(const void * vx, const int64_t ib, dst_t * y, const int tid);
 
 static __device__ __forceinline__ void dequantize_q1_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q1_0 * x = (const block_q1_0 *) vx;

@@ -1,4 +1,6 @@
-#include "common.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
 #include "convert.cuh"
 #include "fwht.cuh"
 
@@ -34,38 +36,24 @@ __global__ void fwht_cuda(const T * src, float * dst, const int64_t n_rows, cons
 #pragma unroll
         for (int j = 0; j < el_w; j++) {
             const float val  = reg[j];
-            const float val2 = __shfl_xor_sync(0xFFFFFFFF, val, h, warp_size);
+            const float val2 = ggml_cuda_shfl_xor(val, h, warp_size);
 
             reg[j] = (lane & h) == 0 ? val + val2 : val2 - val;
         }
     }
 
-    if constexpr (N == 128 && el_w == 4) {
-        // Stage h = 32
-        const float x0 = reg[0], y0 = reg[1];
-        reg[0] = x0 + y0; reg[1] = x0 - y0;
-        const float x1 = reg[2], y1 = reg[3];
-        reg[2] = x1 + y1; reg[3] = x1 - y1;
+#pragma unroll
+    for (int h = warp_size; h < N; h *= 2) {
+        const int step = h / warp_size;
+#pragma unroll
+        for (int j = 0; j < el_w; j += 2 * step) {
+#pragma unroll
+            for (int k = 0; k < step; k++) {
+                const float x = reg[j + k];
+                const float y = reg[j + k + step];
 
-        // Stage h = 64
-        const float a0 = reg[0], b0 = reg[2];
-        reg[0] = a0 + b0; reg[2] = a0 - b0;
-        const float a1 = reg[1], b1 = reg[3];
-        reg[1] = a1 + b1; reg[3] = a1 - b1;
-    } else {
-#pragma unroll
-        for (int h = warp_size; h < N; h *= 2) {
-            const int step = h / warp_size;
-#pragma unroll
-            for (int j = 0; j < el_w; j += 2 * step) {
-#pragma unroll
-                for (int k = 0; k < step; k++) {
-                    const float x = reg[j + k];
-                    const float y = reg[j + k + step];
-
-                    reg[j + k]        = x + y;
-                    reg[j + k + step] = x - y;
-                }
+                reg[j + k]        = x + y;
+                reg[j + k + step] = x - y;
             }
         }
     }
@@ -113,7 +101,7 @@ __global__ void fwht_cuda_block(const T * src, float * dst, const int64_t n_rows
 #pragma unroll
         for (int j = 0; j < NE; j++) {
             const float val  = reg[j];
-            const float val2 = __shfl_xor_sync(0xFFFFFFFF, val, h, warp_size);
+            const float val2 = ggml_cuda_shfl_xor(val, h, warp_size);
             reg[j] = (lane & h) == 0 ? val + val2 : val2 - val;
         }
     }
@@ -168,7 +156,7 @@ static bool ggml_cuda_op_fwht_impl(ggml_backend_cuda_context & ctx, const ggml_t
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
     const int rows_per_block = 4;
 
-    const int64_t num_blocks = ggml_cuda_nblocks_past_cliff((rows + rows_per_block - 1) / rows_per_block, warp_size * rows_per_block);
+    const int64_t num_blocks = (rows + rows_per_block - 1) / rows_per_block;
 
     cudaStream_t                         stream = ctx.stream();
     dim3                                 grid_dims(num_blocks, 1, 1);
@@ -199,8 +187,7 @@ static bool ggml_cuda_op_fwht_impl(ggml_backend_cuda_context & ctx, const ggml_t
     {
         constexpr int nt = GGML_CUDA_FWHT_BLOCK_NT;
 
-        const int64_t num_blocks_w = ggml_cuda_nblocks_past_cliff(rows, nt);
-        dim3 grid_dims_w(num_blocks_w, 1, 1);
+        dim3 grid_dims_w(rows, 1, 1);
         dim3 block_dims_w(nt, 1, 1);
         const ggml_cuda_kernel_launch_params launch_params_w =
             ggml_cuda_kernel_launch_params(grid_dims_w, block_dims_w, 0, stream);
@@ -215,9 +202,12 @@ static bool ggml_cuda_op_fwht_impl(ggml_backend_cuda_context & ctx, const ggml_t
             case 4096:
                 ggml_cuda_kernel_launch(fwht_cuda_block<4096, nt, T>, launch_params_w, src_d, dst_d, rows, scale);
                 return true;
+#if !defined(GGML_USE_MUSA)
+            // 32 KB of shared memory, above the MUSA limit; falls back there
             case 8192:
                 ggml_cuda_kernel_launch(fwht_cuda_block<8192, nt, T>, launch_params_w, src_d, dst_d, rows, scale);
                 return true;
+#endif // !defined(GGML_USE_MUSA)
             default:
                 return false;
         }

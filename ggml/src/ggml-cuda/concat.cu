@@ -1,3 +1,6 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-fastdiv.cuh"
 #include "concat.cuh"
 
 #include <stdint.h>
@@ -268,6 +271,7 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
         const bool use_flat = dst->ne[0] <= CUDA_CONCAT_BLOCK_SIZE / 2
             && total_elems > 0
             && total_elems <= INT32_MAX;
+
         auto launch_kernel = [&](auto dim) {
             if (use_flat) {
                 const uint3 ne0_fd = init_fastdiv_values((uint64_t) dst->ne[0]);
@@ -309,7 +313,6 @@ static void concat_cuda(const ggml_tensor * src0, const ggml_tensor * src1, ggml
                 break;
             default:
                 GGML_ABORT("Invalid dim: %d", dim);
-                break;
         }
     }
 }
@@ -356,7 +359,6 @@ void ggml_cuda_op_concat(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
                 break;
             default:
                 GGML_ABORT("Unsupported type size: %zu", ggml_type_size(src0->type));
-                break;
         }
     }
 }

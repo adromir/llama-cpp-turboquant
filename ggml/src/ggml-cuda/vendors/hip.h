@@ -1,19 +1,18 @@
 #pragma once
 
-#define HIP_DISABLE_WARP_SYNC_BUILTINS 1
+#define HIP_ENABLE_WARP_SYNC_BUILTINS 1
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
-
-#ifdef GGML_USE_HIPBLASLT
-#include <hipblaslt/hipblaslt.h>
-#endif // GGML_USE_HIPBLASLT
+#include <hip/hip_fp8.h>
+#include <cstdint>
 
 #ifdef GGML_USE_NCCL
 #include <rccl/rccl.h>
 #endif // GGML_USE_NCCL
 
+typedef uint64_t ggml_cuda_thread_mask_t;
 
 #define CUBLAS_GEMM_DEFAULT HIPBLAS_GEMM_DEFAULT
 #define CUBLAS_GEMM_DEFAULT_TENSOR_OP HIPBLAS_GEMM_DEFAULT
@@ -32,40 +31,7 @@
 #define CU_MEM_ALLOCATION_TYPE_PINNED hipMemAllocationTypePinned
 #define CU_MEM_LOCATION_TYPE_DEVICE hipMemLocationTypeDevice
 #define CU_MEM_ACCESS_FLAGS_PROT_READWRITE hipMemAccessFlagsProtReadWrite
-#define CU_CHECK(fn) {hipError_t err = fn; if(err != hipSuccess) { GGML_ABORT("HipVMM Failure: %s\n", hipGetErrorString(err)); }}
-// __shfl_sync: support both 3-arg (mask, var, srcLane) and 4-arg (mask, var, srcLane, width) calls
-// HIP ignores the mask but requires it to be 64-bit, so we cast explicitly.
-#define __SHFL_SYNC_3(mask, var, srcLane)        __shfl(var, srcLane, warpSize)
-#define __SHFL_SYNC_4(mask, var, srcLane, width) __shfl(var, srcLane, width)
-#define __SHFL_GET_MACRO(_1, _2, _3, _4, NAME, ...) NAME
-#define __shfl_sync(...) __SHFL_GET_MACRO(__VA_ARGS__, __SHFL_SYNC_4, __SHFL_SYNC_3)(__VA_ARGS__)
-// __shfl_up_sync: support 3-arg and 4-arg calls (HIP ignores mask)
-#define __SHFL_UP_SYNC_3(mask, var, delta)        __shfl_up(var, delta, warpSize)
-#define __SHFL_UP_SYNC_4(mask, var, delta, width) __shfl_up(var, delta, width)
-#define __SHFL_UP_GET(_1, _2, _3, _4, NAME, ...) NAME
-#define __shfl_up_sync(...) __SHFL_UP_GET(__VA_ARGS__, __SHFL_UP_SYNC_4, __SHFL_UP_SYNC_3)(__VA_ARGS__)
-#if defined(__AMDGCN__)
-template <typename T>
-static __device__ __forceinline__ T __hip_shfl_xor_fast(T var, int laneMask, int width) {
-    return __shfl_xor(var, laneMask, width);
-}
-#define __SHFL_XOR_SYNC_3(mask, var, laneMask)        __shfl_xor(var, laneMask, warpSize)
-#define __SHFL_XOR_SYNC_4(mask, var, laneMask, width) __shfl_xor(var, laneMask, width)
-#else
-// __shfl_xor_sync: support 3-arg and 4-arg calls (HIP ignores mask)
-#define __SHFL_XOR_SYNC_3(mask, var, laneMask)        __shfl_xor(var, laneMask, warpSize)
-#define __SHFL_XOR_SYNC_4(mask, var, laneMask, width) __shfl_xor(var, laneMask, width)
-#endif
-#define __SHFL_XOR_GET(_1, _2, _3, _4, NAME, ...) NAME
-#define __shfl_xor_sync(...) __SHFL_XOR_GET(__VA_ARGS__, __SHFL_XOR_SYNC_4, __SHFL_XOR_SYNC_3)(__VA_ARGS__)
-// __shfl_down_sync: support 3-arg and 4-arg calls (HIP ignores mask)
-#define __SHFL_DOWN_SYNC_3(mask, var, delta)        __shfl_down(var, delta, warpSize)
-#define __SHFL_DOWN_SYNC_4(mask, var, delta, width) __shfl_down(var, delta, width)
-#define __SHFL_DOWN_GET(_1, _2, _3, _4, NAME, ...) NAME
-#define __shfl_down_sync(...) __SHFL_DOWN_GET(__VA_ARGS__, __SHFL_DOWN_SYNC_4, __SHFL_DOWN_SYNC_3)(__VA_ARGS__)
-#define __all_sync(mask, var) __all(var)
-#define __any_sync(mask, var) __any(var)
-#define __ballot_sync(mask, var) ((uint32_t)__ballot(var))
+#define CU_CHECK(fn) do { hipError_t err_ = (fn); if (err_ != hipSuccess) { GGML_ABORT("HipVMM Failure: %s\n", hipGetErrorString(err_)); } } while (0)
 #define cublasStrsmBatched hipblasStrsmBatched
 #define cublasCreate hipblasCreate
 #define cublasDestroy hipblasDestroy
@@ -75,6 +41,9 @@ static __device__ __forceinline__ T __hip_shfl_xor_fast(T var, int laneMask, int
 #define cublasHandle_t hipblasHandle_t
 #define cublasSetMathMode(handle, mode) CUBLAS_STATUS_SUCCESS
 #define cublasSetStream hipblasSetStream
+#if HIP_VERSION >= 70000000
+#define cublasSetWorkspace hipblasSetWorkspace
+#endif // HIP_VERSION >= 70000000
 #define cublasSgemm hipblasSgemm
 #define cublasSgemmBatched hipblasSgemmBatched
 #define cublasSgemmStridedBatched hipblasSgemmStridedBatched
@@ -89,25 +58,17 @@ static __device__ __forceinline__ T __hip_shfl_xor_fast(T var, int laneMask, int
 #define cudaDeviceProp hipDeviceProp_t
 #define cudaDeviceSynchronize hipDeviceSynchronize
 #define cudaError_t hipError_t
-#ifndef cudaErrorUnknown
-#define cudaErrorUnknown hipErrorUnknown
-#endif
-#ifndef cudaErrorInvalidValue
-#define cudaErrorInvalidValue hipErrorInvalidValue
-#endif
+#define CUresult hipError_t
 #define cudaErrorMemoryAllocation hipErrorOutOfMemory
+#define CUDA_ERROR_OUT_OF_MEMORY hipErrorOutOfMemory
 #define cudaErrorPeerAccessAlreadyEnabled hipErrorPeerAccessAlreadyEnabled
 #define cudaErrorPeerAccessNotEnabled hipErrorPeerAccessNotEnabled
-#define cudaEventCreate hipEventCreate
 #define cudaEventCreateWithFlags hipEventCreateWithFlags
 #define cudaEventDisableTiming hipEventDisableTiming
 #define cudaEventRecord hipEventRecord
 #define cudaEventSynchronize hipEventSynchronize
 #define cudaEvent_t hipEvent_t
 #define cudaEventDestroy hipEventDestroy
-#define cudaEventQuery hipEventQuery
-#define cudaEventElapsedTime hipEventElapsedTime
-#define cudaErrorNotReady hipErrorNotReady
 #define cudaFree hipFree
 #define cudaFreeHost hipHostFree
 #define cudaGetDevice hipGetDevice
@@ -115,49 +76,27 @@ static __device__ __forceinline__ T __hip_shfl_xor_fast(T var, int laneMask, int
 #define cudaGetDeviceProperties hipGetDeviceProperties
 #define cudaGetErrorString hipGetErrorString
 #define cudaGetLastError hipGetLastError
-#ifndef cudaPeekAtLastError
 #define cudaPeekAtLastError hipPeekAtLastError
-#endif
 #define cudaHostAlloc hipHostMalloc
-#define cudaHostAllocMapped hipHostMallocMapped
 #define cudaHostAllocPortable hipHostMallocPortable
+#define cudaHostAllocMapped hipHostMallocMapped
 #define cudaHostGetDevicePointer hipHostGetDevicePointer
 #define cudaHostRegister hipHostRegister
 #define cudaHostRegisterPortable hipHostRegisterPortable
 #define cudaHostRegisterReadOnly hipHostRegisterReadOnly
 #define cudaHostUnregister hipHostUnregister
-#define cudaHostAlloc hipHostAlloc
-#define cudaHostAllocMapped hipHostMallocMapped
-#define cudaHostAllocPortable hipHostMallocPortable
-#define cudaHostAllocWriteCombined hipHostMallocWriteCombined
-#define cudaHostGetDevicePointer hipHostGetDevicePointer
-#define cudaHostGetFlags hipHostGetFlags
 #define cudaLaunchCooperativeKernel hipLaunchCooperativeKernel
 #define cudaLaunchHostFunc hipLaunchHostFunc
 #define cudaMalloc hipMalloc
-#if defined(hipHostMallocNumaUser)
-static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
-    unsigned int flags = hipHostMallocDefault;
-    const char * env = getenv("GGML_HIP_NUMA_USER");
-    if (env != nullptr && atoi(env) != 0) {
-        hipError_t err = hipHostMalloc(ptr, size, flags | hipHostMallocNumaUser);
-        if (err == hipSuccess) {
-            return err;
-        }
-    }
-    return hipHostMalloc(ptr, size, flags);
-}
-#define cudaMallocHost(ptr, size) ggml_hip_host_malloc((void **)(ptr), size)
-#else
 #define cudaMallocHost(ptr, size) hipHostMalloc(ptr, size, hipHostMallocDefault)
-#endif
 #define cudaMallocManaged hipMallocManaged
 #define cudaMemAdvise hipMemAdvise
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync
+#define cudaMemcpyToSymbol hipMemcpyToSymbol
+#define cudaMemcpyFromSymbol hipMemcpyFromSymbol
 #define cudaMemcpyPeerAsync hipMemcpyPeerAsync
 #define cudaMemcpy2DAsync hipMemcpy2DAsync
-#define cudaMemcpyDefault hipMemcpyDefault
 #define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
 #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
@@ -167,12 +106,6 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 #define cudaMemGetInfo hipMemGetInfo
 #define cudaOccupancyMaxPotentialBlockSize hipOccupancyMaxPotentialBlockSize
 #define cudaSetDevice hipSetDevice
-#ifndef cudaDeviceGetStreamPriorityRange
-#define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
-#endif
-#ifndef cudaStreamCreateWithPriority
-#define cudaStreamCreateWithPriority hipStreamCreateWithPriority
-#endif
 #define cuDeviceGet hipDeviceGet
 #define CUdevice hipDevice_t
 #define CUdeviceptr hipDeviceptr_t
@@ -192,17 +125,9 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 #define cudaStreamDestroy hipStreamDestroy
 #define cudaStreamFireAndForget hipStreamFireAndForget
 #define cudaStreamNonBlocking hipStreamNonBlocking
-#if defined(_WIN32)
-#define cudaStreamPerThread 0
-#else
 #define cudaStreamPerThread hipStreamPerThread
-#endif
 #define cudaStreamSynchronize hipStreamSynchronize
 #define cudaStreamWaitEvent hipStreamWaitEvent
-#define cudaMemcpyToSymbol hipMemcpyToSymbol
-#define cudaMemcpyFromSymbol hipMemcpyFromSymbol
-#define cudaMemcpyHostToDevice hipMemcpyHostToDevice
-#define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
 #define cudaGraphExec_t hipGraphExec_t
 #define cudaGraphNode_t hipGraphNode_t
 #define cudaKernelNodeParams hipKernelNodeParams
@@ -215,9 +140,6 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 #define cudaGraphNodeTypeKernel hipGraphNodeTypeKernel
 #define cudaGraphInstantiate hipGraphInstantiate
 #define cudaStreamEndCapture hipStreamEndCapture
-#define cudaStreamCaptureStatus hipStreamCaptureStatus
-#define cudaStreamIsCapturing hipStreamIsCapturing
-#define cudaStreamCaptureStatusNone hipStreamCaptureStatusNone
 #define cudaGraphDestroy hipGraphDestroy
 #define cudaGraphKernelNodeSetParams hipGraphKernelNodeSetParams
 #define cudaErrorInvalidDeviceFunction hipErrorInvalidDeviceFunction
@@ -264,9 +186,9 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 
 #define __CUDA_ARCH__ 1300
 
-#if defined(__gfx900__) || defined(__gfx906__)
+#if defined(__gfx900__) || defined(__gfx906__) || defined(__gfx909__) || defined(__gfx90c__)
 #define GCN5
-#endif // defined(__gfx900__) || defined(__gfx906__)
+#endif // defined(__gfx900__) || defined(__gfx906__) || defined(__gfx909__) || defined(__gfx90c__)
 
 #if defined(__gfx803__)
 #define GCN4
@@ -296,25 +218,20 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 #define CDNA // For the entire family
 #endif // defined(CDNA4) || defined(CDNA3) || defined(CDNA2) || defined(CDNA1)
 
-#if defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__) || defined(__gfx1250__)
-#ifndef RDNA4
+#if defined(__GFX12__)
 #define RDNA4
-#endif
 #endif // defined(__GFX12__)
 
-#if defined(__GFX11__) || defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__)
-#ifndef RDNA3
+#if defined(__gfx1170__) || defined(__gfx1171__)
+#define RDNA4_M
+#endif // defined(__gfx1170__) || defined(__gfx1171__)
+
+#if defined(__GFX11__) && !defined(RDNA4_M)
 #define RDNA3
-#endif
-#endif // defined(__GFX11__)
+#endif // defined(__GFX11__) && !defined(RDNA4_M)
 
 #if defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1153__)
-#ifndef RDNA3_5
 #define RDNA3_5
-#endif
-#ifndef RDNA3
-#define RDNA3
-#endif
 #endif // defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1153__)
 
 #if defined(RDNA3) && !defined(RDNA3_5)
@@ -326,13 +243,13 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 #define RDNA2
 #endif
 
-#if defined(__gfx1010__) || defined(__gfx1012__)
+#if defined(__gfx1010__) || defined(__gfx1012__) || defined(__gfx1013__)
 #define RDNA1
-#endif // defined(__gfx1010__) || defined(__gfx1012__)
+#endif // defined(__gfx1010__) || defined(__gfx1012__) || defined(__gfx1013__)
 
-#if defined(RDNA4) || defined(RDNA3) || defined(RDNA2) || defined(RDNA1)
+#if defined(RDNA4) || defined(RDNA4_M) || defined(RDNA3) || defined(RDNA2) || defined(RDNA1)
 #define RDNA // For the entire family
-#endif // defined(RDNA4) || defined(RDNA3) || defined(RDNA2) || defined(RDNA1)
+#endif // defined(RDNA4) || defined(RDNA4_M) || defined(RDNA3) || defined(RDNA2) || defined(RDNA1)
 
 #ifndef __has_builtin
     #define __has_builtin(x) 0
@@ -340,12 +257,8 @@ static inline hipError_t ggml_hip_host_malloc(void ** ptr, size_t size) {
 
 typedef __hip_bfloat16 nv_bfloat16;
 typedef __hip_bfloat162 nv_bfloat162;
-
-#if HIP_VERSION >= 60300000
-#include <hip/hip_fp8.h>
 typedef __hip_fp8_e4m3 __nv_fp8_e4m3;
 #define FP8_AVAILABLE
-#endif // HIP_VERSION >= 60300000
 
 typedef int8_t int8x4_t __attribute__((ext_vector_type(4)));
 typedef uint8_t uint8x4_t __attribute__((ext_vector_type(4)));
@@ -404,3 +317,67 @@ static __device__ __forceinline__ unsigned int __vcmpne4(unsigned int a, unsigne
 
     return (ne_any_bit >> 7) * 0xff;
 }
+
+// v_perm_b32 with selector bytes in [0, 7]: 0-3 pick bytes of lo, 4-7 pick bytes of hi.
+static __device__ __forceinline__ uint32_t ggml_hip_perm(const uint32_t hi, const uint32_t lo, const uint32_t sel) {
+#if __has_builtin(__builtin_amdgcn_is_invocable)
+    if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_perm)) {
+        return __builtin_amdgcn_perm(hi, lo, sel);
+    }
+    const uint64_t src = ((uint64_t) hi << 32) | lo;
+    uint32_t res = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t byte_sel = (sel >> (8 * i)) & 0x07;
+        res |= (uint32_t) ((src >> (8 * byte_sel)) & 0xFF) << (8 * i);
+    }
+    return res;
+#else
+    return __builtin_amdgcn_perm(hi, lo, sel);
+#endif // __has_builtin(__builtin_amdgcn_is_invocable)
+}
+
+// DPP control codes.
+#define GGML_HIP_DPP_QUAD_PERM_1032  0x0b1 // quad_perm:[1,0,3,2]
+#define GGML_HIP_DPP_QUAD_PERM_2301  0x04e // quad_perm:[2,3,0,1]
+#define GGML_HIP_DPP_QUAD_PERM_ID    0x0e4 // quad_perm:[0,1,2,3]
+#define GGML_HIP_DPP_ROW_HALF_MIRROR 0x141 // row_half_mirror
+#define GGML_HIP_DPP_ROW_ROR_8       0x128 // row_ror:8
+#define GGML_HIP_DPP_ROW_BCAST_15    0x142 // row_bcast:15, GCN/CDNA only
+#define GGML_HIP_DPP_ROW_BCAST_31    0x143 // row_bcast:31, GCN/CDNA only
+#define GGML_HIP_DPP_ROW_SHR_1       0x111 // row_shr:1
+#define GGML_HIP_DPP_ROW_SHR_2       0x112 // row_shr:2
+#define GGML_HIP_DPP_ROW_SHR_4       0x114 // row_shr:4
+#define GGML_HIP_DPP_ROW_SHR_8       0x118 // row_shr:8
+#define GGML_HIP_DPP_WAVE_ROR_1      0x13c // wave_ror:1
+
+// DS swizzle mask codes.
+#define GGML_HIP_SWIZZLE_SWAP16      0x401F // XOR16 within each 32-lane group
+
+// Lanes excluded from the DPP operation (row_mask, out-of-bounds) receive a fallback value: x, or 0 when mask_fallback_is_x is false.
+template <int dpp_ctrl, int row_mask = 0xf, bool mask_fallback_is_x = true, typename T>
+static __device__ __forceinline__ T ggml_hip_dpp_update(T x) {
+    static_assert(sizeof(T) == 4, "DPP updates require 32-bit values");
+    union { T t; int i; } value;
+    value.t = x;
+    const int fallback = mask_fallback_is_x ? value.i : 0;
+    value.i = __builtin_amdgcn_update_dpp(fallback, value.i, dpp_ctrl, row_mask, 0xf, true);
+    return value.t;
+}
+
+template <int swizzle_mask, typename T>
+static __device__ __forceinline__ T ggml_hip_swizzle(T x) {
+    static_assert(sizeof(T) == 4, "DS swizzle requires 32-bit values");
+    union { T t; int i; } value;
+    value.t = x;
+    value.i = __builtin_amdgcn_ds_swizzle(value.i, swizzle_mask);
+    return value.t;
+}
+
+#define cudaErrorUnknown hipErrorUnknown
+
+#define cudaErrorInvalidValue hipErrorInvalidValue
+
+#define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
+
+#define cudaStreamCreateWithPriority hipStreamCreateWithPriority

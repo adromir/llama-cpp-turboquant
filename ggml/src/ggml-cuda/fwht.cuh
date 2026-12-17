@@ -1,4 +1,6 @@
-#include "common.cuh"
+#include "common-context.cuh"
+
+bool ggml_cuda_op_mul_mat_use_fwht(const struct ggml_tensor * op);
 
 // the FWHT kernels handle a Hadamard-hinted MUL_MAT only under these conditions.
 // supports_op and the dispatch must ask the same question: an op admitted by one

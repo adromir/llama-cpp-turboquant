@@ -1,5 +1,5 @@
 #pragma once
-#include "common.cuh"
+#include "common-context.cuh"
 
 #define MOE_WEIGHTED_REDUCTION_MAX_EXPERTS 15
 

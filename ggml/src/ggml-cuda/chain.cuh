@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common-context.cuh"
+
 #include "common.cuh"
 
 // Elementwise "midi-kernel": executes a run of consecutive elementwise ops in registers, so a
