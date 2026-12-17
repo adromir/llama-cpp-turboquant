@@ -42,6 +42,7 @@ static constexpr __host__ __device__ int mmq_few_unit_size(const ggml_type type)
         case GGML_TYPE_Q6_K:    return mmq_few_unit_size_of<GGML_TYPE_Q6_K>();
         case GGML_TYPE_IQ3_S:   return mmq_few_unit_size_of<GGML_TYPE_IQ3_S>();
         case GGML_TYPE_IQ4_NL:  return mmq_few_unit_size_of<GGML_TYPE_IQ4_NL>();
+        case GGML_TYPE_Q4_0_ROCMFP4_FAST: return mmq_few_unit_size_of<GGML_TYPE_Q4_0_ROCMFP4_FAST>();
         case GGML_TYPE_IQ4_XS:  return mmq_few_unit_size_of<GGML_TYPE_IQ4_XS>();
         case GGML_TYPE_NVFP4:   return mmq_few_unit_size_of<GGML_TYPE_NVFP4>();
         case GGML_TYPE_F8_E4M3: return QK_K;
@@ -974,7 +975,7 @@ static __global__ void mul_mat_q_few(
 // A second group of 16 columns spills registers with ROCm 7.2.
 
 static constexpr __host__ __device__ bool mmq_few_wmma_supported(const ggml_type type) {
-    return type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K;
+    return type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q4_0_ROCMFP4_FAST;
 }
 
 // the reduction over the warps
@@ -1229,10 +1230,39 @@ static __device__ __forceinline__ void mmq_few_wmma_vec_dot_iq4_nl(const char * 
     }
 }
 
+template <bool half>
+static __device__ __forceinline__ void mmq_few_wmma_vec_dot_rocmfp4_fast(const char * x, const int4 * y, float (&sum)[8]) {
+    const int i0 = (4 - MMQ_FEW_WMMA_NE)*(threadIdx.x / 16);
+#pragma unroll
+    for (int s = 0; s < 8; ++s) {
+        const block_rocmfp4_fast * blk = (const block_rocmfp4_fast *) x + s;
+        int b[8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int aux_q4 = rocmfp4_get_qs_i32(blk->qs, i);
+            const int2 v = rocmfp4_get_int_from_codebook_16(aux_q4, kvalues_rocmfp4);
+            b[i + 0] = v.x;
+            b[i + 4] = v.y;
+        }
+        const float d = rocmfp4_ue4m3_to_fp32_half_finite(blk->e);
+
+        const mmq_few_wmma_y yf = mmq_few_wmma_load_y<half>(y, s);
+        mmq_few_tile_c C;
+        mmq_few_wmma(C, yf.qs[0], b + i0 + 0);
+        mmq_few_wmma(C, yf.qs[1], b + i0 + 4);
+#pragma unroll
+        for (int v = 0; v < mmq_few_wmma_nv<half>(); ++v) {
+            sum[v] += d*mmq_few_wmma_get_d<MMQ_Q8_1_DS_LAYOUT_D4>(yf, v) * float(C.x[v]);
+        }
+    }
+}
+
 template <ggml_type type, bool half>
 static __device__ __forceinline__ void mmq_few_wmma_vec_dot(const char * x, const int4 * y, float (&sum)[8]) {
     if constexpr (type == GGML_TYPE_IQ4_NL) {
         mmq_few_wmma_vec_dot_iq4_nl<half>(x, y, sum);
+    } else if constexpr (type == GGML_TYPE_Q4_0_ROCMFP4_FAST) {
+        mmq_few_wmma_vec_dot_rocmfp4_fast<half>(x, y, sum);
     } else if constexpr (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
         mmq_few_wmma_vec_dot_q45_K<type, half>(x, y, sum);
     } else if constexpr (type == GGML_TYPE_Q6_K) {
@@ -1431,6 +1461,7 @@ static int2 mmq_few_wmma_ncols_range(const ggml_type type, const int cc) {
             case GGML_TYPE_Q5_K:   return make_int2(3, 16);
             case GGML_TYPE_Q6_K:   return make_int2(5, 16);
             case GGML_TYPE_IQ4_NL: return make_int2(6, 16);
+            case GGML_TYPE_Q4_0_ROCMFP4_FAST: return make_int2(6, 16);
             default:               return make_int2(0,  0);
         }
     }
@@ -1440,6 +1471,7 @@ static int2 mmq_few_wmma_ncols_range(const ggml_type type, const int cc) {
             case GGML_TYPE_Q5_K:   return make_int2(2, 16);
             case GGML_TYPE_Q6_K:   return make_int2(5, 16);
             case GGML_TYPE_IQ4_NL: return make_int2(5, 16);
+            case GGML_TYPE_Q4_0_ROCMFP4_FAST: return make_int2(4, 16);
             default:               return make_int2(0,  0);
         }
     }
@@ -1448,6 +1480,7 @@ static int2 mmq_few_wmma_ncols_range(const ggml_type type, const int cc) {
         case GGML_TYPE_Q5_K:   return make_int2(3,  8);
         case GGML_TYPE_Q6_K:   return make_int2(6, 16);
         case GGML_TYPE_IQ4_NL: return make_int2(7, 16);
+        case GGML_TYPE_Q4_0_ROCMFP4_FAST: return make_int2(5, 16);
         default:               return make_int2(0,  0);
     }
 }
@@ -1482,6 +1515,9 @@ static void ggml_cuda_mul_mat_q_few_wmma(ggml_backend_cuda_context & ctx, const 
             break;
         case GGML_TYPE_IQ4_NL:
             launch_mul_mat_q_few_wmma_switch_ncols<GGML_TYPE_IQ4_NL>(src0, src1, dst, src1_q.get(), stream);
+            break;
+        case GGML_TYPE_Q4_0_ROCMFP4_FAST:
+            launch_mul_mat_q_few_wmma_switch_ncols<GGML_TYPE_Q4_0_ROCMFP4_FAST>(src0, src1, dst, src1_q.get(), stream);
             break;
         default:
             GGML_ABORT("unsupported type for few-row MMQ with WMMA");
@@ -1722,7 +1758,7 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
             return false;
         }
         // the decoders read whole 4 byte values from 16 byte aligned units, Q6_K values 2 bytes at a time
-        const int x_alignment = mmq_few_unaligned(src0->type, 1) ? 2 : 16;
+        const int x_alignment = mmq_few_unaligned(src0->type, 1) ? (ggml_type_size(src0->type) % 2 == 0 ? 2 : 1) : 16;
         return ggml_cuda_is_aligned(src0, x_alignment) && ggml_cuda_is_aligned(src1, 16);
     }
     // the row must hold a whole number of ring stages of the launched kernel
