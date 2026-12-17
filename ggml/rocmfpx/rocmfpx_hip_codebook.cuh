@@ -18,6 +18,13 @@ static __device__ __constant__ const int8_t rocmfpx_fp6_codebook[64] = {
 };
 
 static __device__ __forceinline__ int rocmfpx_pack4_fp3_codes(const uint32_t bits12) {
+#if defined(GGML_USE_HIP)
+    const uint32_t sel = (bits12 & 0x7u)
+                       | ((bits12 & 0x38u) << 5)
+                       | ((bits12 & 0x1c0u) << 10)
+                       | ((bits12 & 0xe00u) << 15);
+    return __builtin_amdgcn_perm(0xfcfeff00u, 0x04020100u, sel);
+#else
     const uint32_t c0 = (bits12 >> 0) & 7u;
     const uint32_t c1 = (bits12 >> 3) & 7u;
     const uint32_t c2 = (bits12 >> 6) & 7u;
@@ -28,6 +35,7 @@ static __device__ __forceinline__ int rocmfpx_pack4_fp3_codes(const uint32_t bit
         rocmfpx_fp3_codebook[c2],
         rocmfpx_fp3_codebook[c3]);
     return *((const int *) &v);
+#endif
 }
 
 static __device__ __forceinline__ int rocmfpx_pack4_fp6_codes(const uint32_t bits24) {

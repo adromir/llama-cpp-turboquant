@@ -784,7 +784,11 @@ static __device__ __forceinline__ float vec_dot_rocmfpx_fp8_q8_1(
 
 #pragma unroll
     for (int i = 0; i < VDR_ROCMFP8_Q8_1_MMVQ; ++i) {
+#if defined(GGML_USE_HIP) && GGML_ROCMFP4_UNALIGNED_QS_DWORD_LOAD
+        v[i] = *((const int *) ((const uint8_t *) bq8->qs + 4*(iqs + i)));
+#else
         v[i] = get_int_b1(bq8->qs, iqs + i);
+#endif
         u[i] = get_int_b4(bq8_1->qs, iqs + i);
     }
 
