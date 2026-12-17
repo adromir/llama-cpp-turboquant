@@ -309,6 +309,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_mix(
     // grouped RMSNorm: reduce over one stream, then scale all streams with the [hc_dim] gamma
     // the converter folded each gamma to (1 + w)
     ggml_tensor * xn = ggml_rms_norm(ctx0, x, hparams.f_norm_rms_eps);
+    // "norm" keeps the first op of the layer on the layer's device, so only the residual crosses a device boundary
+    cb(xn, "norm", il);
     xn = ggml_reshape_2d(ctx0, xn, hc_dim, nt);
     // the CUDA broadcast-mul kernel has no path for an F32 activation times an F16 operand
     if (w_norm->type != xn->type && xn->type == GGML_TYPE_F32) {

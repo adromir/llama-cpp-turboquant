@@ -8,7 +8,7 @@ void llama_model_llama4::load_arch_hparams(llama_model_loader & ml) {
     const bool found_swa = ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false);
     if (found_swa && hparams.n_swa == 0) {
         hparams.swa_type             = LLAMA_SWA_TYPE_NONE;
-        hparams.n_no_rope_layer_step = hparams.n_layer(); // always use rope
+        hparams.n_no_rope_layer_step = 0; // always use rope
     } else {
         hparams.swa_type                = LLAMA_SWA_TYPE_CHUNKED;
         hparams.n_swa                   = 8192;
@@ -119,8 +119,9 @@ llama_model_llama4::graph<iswa>::graph(const llama_model & model, const llm_grap
     ggml_tensor * inp_pos = build_inp_pos();
 
     // temperature tuning
-    ggml_tensor * inp_attn_scale = nullptr;
-    inp_attn_scale = build_inp_attn_scale();
+    // without f_attn_temp_scale (e.g. sliding_window = 0) the scale is 1.0, so skipping the multiply is equivalent
+    ggml_tensor * inp_attn_scale = hparams.n_no_rope_layer_step > 0 && hparams.f_attn_temp_scale != 0.0f
+        ? build_inp_attn_scale() : nullptr;
 
     using inp_attn_type = std::conditional_t<iswa, llm_graph_input_attn_kv_iswa, llm_graph_input_attn_kv>;
     inp_attn_type * inp_attn = nullptr;
@@ -142,7 +143,7 @@ llama_model_llama4::graph<iswa>::graph(const llama_model & model, const llm_grap
         ggml_tensor * inpSA = inpL;
 
         // This overlaps with SWA layers in current models, so get_rope_freq_base/scale may be superfluous
-        const bool use_rope = hparams.n_no_rope_layer_step > 0 &&
+        const bool use_rope = hparams.n_no_rope_layer_step == 0 ||
                               (il + 1) % hparams.n_no_rope_layer_step != 0;
 
         // norm
