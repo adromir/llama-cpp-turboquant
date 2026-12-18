@@ -151,6 +151,17 @@ static __device__ __forceinline__ void ggml_cuda_syncwarp() {
 #endif // GGML_USE_HIP
 }
 
+// LDS-only workgroup barrier on RDNA4: keeps prefetched global loads in flight and L0 cache valid.
+static __device__ __forceinline__ void ggml_cuda_syncthreads_lds() {
+#if defined(GGML_USE_HIP) && defined(RDNA4)
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+    __builtin_amdgcn_s_barrier();
+    __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+#else
+    __syncthreads();
+#endif // defined(GGML_USE_HIP) && defined(RDNA4)
+}
+
 // PDL and __restrict__ need to be mutually exclusive, see https://github.com/ggml-org/llama.cpp/pull/24030
 # if (defined(GGML_CUDA_USE_PDL) && __CUDA_ARCH__ >= GGML_CUDA_CC_HOPPER)
 # define GGML_CUDA_RESTRICT

@@ -1269,6 +1269,11 @@ struct test_case {
         return reg && strcmp(ggml_backend_reg_name(reg), "HTP") == 0;
     }
 
+    static bool is_rocm_backend(ggml_backend_t backend) {
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+        return reg && strcmp(ggml_backend_reg_name(reg), "ROCm") == 0;
+    }
+
     virtual double max_nmse_err() {
         return 1e-7;
     }
@@ -6748,6 +6753,14 @@ struct test_gated_delta_net : public test_case {
     double max_nmse_err(ggml_backend_t backend) override {
         if (is_htp_backend(backend) && !kda && (head_size == 64 || head_size == 128) && n_seq_tokens >= 8) {
             return 5e-3;
+        }
+        // RDNA3/RDNA4 chunked bf16 WMMA path uses bf16 operands with fp32 accumulation (~1e-5 NMSE)
+        if (is_rocm_backend(backend) && type_qkv == GGML_TYPE_F32 && !kda && head_size == 128 && n_seq_tokens >= 32) {
+            const char * env  = getenv("GGML_CUDA_GDN_CHUNKED");
+            const char * envb = getenv("GGML_CUDA_GDN_CHUNKED_BF16");
+            if ((env == nullptr || strcmp(env, "0") != 0) && (envb == nullptr || strcmp(envb, "0") != 0)) {
+                return 1e-4;
+            }
         }
         return test_case::max_nmse_err(backend);
     }

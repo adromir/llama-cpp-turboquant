@@ -35,6 +35,7 @@
 #include "ggml-cuda/im2col.cuh"
 #include "ggml-cuda/internal-ops.cuh"
 #include "ggml-cuda/mm.cuh"
+#include "ggml-cuda/mmb.cuh"
 #include "ggml-cuda/mmvf.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/opt-step-adamw.cuh"
@@ -1026,6 +1027,38 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
     if (copy_event != nullptr) {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
+    auto free_retired = [](char * & ptr, int dev, std::vector<retired_buf> & retired) {
+        if (ptr != nullptr) {
+            ggml_cuda_set_device(dev);
+            CUDA_CHECK(cudaFree(ptr));
+            ptr = nullptr;
+        }
+        for (const auto & r : retired) {
+            if (r.ptr != nullptr) {
+                ggml_cuda_set_device(r.dev);
+                CUDA_CHECK(cudaFree(r.ptr));
+            }
+        }
+        retired.clear();
+    };
+    free_retired(tq_rot_cache.ptr, tq_rot_cache.dev, tq_rot_cache.retired);
+    free_retired(q8_cache.ptr, q8_cache.dev, q8_cache.retired);
+    free_retired(mmq_q8_cache.ptr, mmq_q8_cache.dev, mmq_q8_cache.retired);
+    for (const auto & t : moe_tables) {
+        if (t.ptr != nullptr) {
+            ggml_cuda_set_device(t.dev);
+            CUDA_CHECK(cudaFree((void *) t.ptr));
+        }
+    }
+    moe_tables.clear();
+    for (const auto & r : moe_tables_retired) {
+        if (r.ptr != nullptr) {
+            ggml_cuda_set_device(r.dev);
+            CUDA_CHECK(cudaFree(r.ptr));
+        }
+    }
+    moe_tables_retired.clear();
+    ggml_cuda_mmb_release_all();
     for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
         for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
             if (streams[i][j] != nullptr) {
@@ -2967,6 +3000,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     ggml_cuda_set_device(cuda_ctx->device);
+    cuda_ctx->graph_epoch++;
+    ggml_cuda_mmb_set_active_ctx(cuda_ctx);
+    ggml_cuda_mmb_begin_graph();
 
     bool use_cuda_graph             = false;
     bool cuda_graph_update_required = false;
@@ -3024,6 +3060,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     }
 
     ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+    ggml_cuda_mmb_compute_done();
 
     // [TAG_CONVERT_SCRATCH]
     cuda_ctx->convert_scratch_clear();

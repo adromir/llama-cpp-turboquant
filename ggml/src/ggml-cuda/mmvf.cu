@@ -17,6 +17,73 @@ static __device__ __forceinline__ float2 mmvf_load_fp8x2(const ggml_fp8_e4m3_t *
 #endif
 }
 
+// Hipfire 8-load BF16 GEMV for RDNA4: 1 warp per output row with 8 uint4 loads in flight per lane.
+static __device__ __forceinline__ float mmvf_bf16_lo(const uint32_t u) {
+    return __uint_as_float(u << 16);
+}
+static __device__ __forceinline__ float mmvf_bf16_hi(const uint32_t u) {
+    return __uint_as_float(u & 0xFFFF0000u);
+}
+
+#if defined(RDNA4)
+__launch_bounds__(32, 20)
+#endif
+static __global__ void mul_mat_vec_bf16_8load(
+        const nv_bfloat16 * __restrict__ weights, const float * __restrict__ input, float * __restrict__ dst,
+        int ncols, int stride_row) {
+    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+    if constexpr (warp_size == 32) {
+        const int row = blockIdx.x;
+        const int tid = threadIdx.x;
+        const uint16_t * __restrict__ w_row = (const uint16_t *) (weights + int64_t(row) * stride_row);
+        const float * __restrict__ x = input;
+
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        int i = tid * 8;
+        for (; i + 8 * 32 * 8 <= ncols; i += 32 * 8 * 8) {
+            uint4 wv[8];
+#pragma unroll
+            for (int s = 0; s < 8; ++s) {
+                wv[s] = *(const uint4 *) (w_row + i + s * (32 * 8));
+            }
+#pragma unroll
+            for (int s = 0; s < 8; ++s) {
+                const float4 xa = *(const float4 *) (x + i + s * (32 * 8));
+                const float4 xb = *(const float4 *) (x + i + s * (32 * 8) + 4);
+                a0 += mmvf_bf16_lo(wv[s].x) * xa.x;
+                a1 += mmvf_bf16_hi(wv[s].x) * xa.y;
+                a2 += mmvf_bf16_lo(wv[s].y) * xa.z;
+                a3 += mmvf_bf16_hi(wv[s].y) * xa.w;
+                a0 += mmvf_bf16_lo(wv[s].z) * xb.x;
+                a1 += mmvf_bf16_hi(wv[s].z) * xb.y;
+                a2 += mmvf_bf16_lo(wv[s].w) * xb.z;
+                a3 += mmvf_bf16_hi(wv[s].w) * xb.w;
+            }
+        }
+        for (; i + 8 <= ncols; i += 32 * 8) {
+            const uint4 wv  = *(const uint4 *) (w_row + i);
+            const float4 xa = *(const float4 *) (x + i);
+            const float4 xb = *(const float4 *) (x + i + 4);
+            a0 += mmvf_bf16_lo(wv.x) * xa.x;
+            a1 += mmvf_bf16_hi(wv.x) * xa.y;
+            a2 += mmvf_bf16_lo(wv.y) * xa.z;
+            a3 += mmvf_bf16_hi(wv.y) * xa.w;
+            a0 += mmvf_bf16_lo(wv.z) * xb.x;
+            a1 += mmvf_bf16_hi(wv.z) * xb.y;
+            a2 += mmvf_bf16_lo(wv.w) * xb.z;
+            a3 += mmvf_bf16_hi(wv.w) * xb.w;
+        }
+
+        float sum = (a0 + a1) + (a2 + a3);
+        sum = warp_reduce_sum<warp_size>(sum);
+        if (tid == 0) {
+            dst[row] = sum;
+        }
+    } else {
+        NO_DEVICE_CODE;
+    }
+}
+
 template <typename T, typename type_acc, int ncols_dst, int block_size, bool has_fusion = false, bool is_multi_token_id = false,
     typename T_y = float, typename T_dst = float>
 static __global__ void mul_mat_vec_f(
@@ -639,6 +706,28 @@ void launch_mul_mat_vec_f_cuda(
 #endif // !defined(GGML_USE_HIP)
 
     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr;
+
+    // Batch-1 BF16 GEMV on RDNA4: 8 dwordx4 loads in flight per lane. GGML_CUDA_MMV_BF16_8LOAD=0 selects the block kernel.
+    if constexpr (std::is_same_v<T, nv_bfloat16> && std::is_same_v<type_acc, float> &&
+                  std::is_same_v<T_y, float> && std::is_same_v<T_dst, float> &&
+                  ncols_dst == 1 && !is_multi_token_id) {
+        if (GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[device].cc) && warp_size == 32 &&
+                !has_fusion && !fusion.x_scale && !fusion.gate_scale && !ids &&
+                ncols % 8 == 0 && stride_row % 8 == 0 &&
+                uintptr_t(x) % 16 == 0 && uintptr_t(y) % 16 == 0 &&
+                nchannels_x == 1 && nchannels_y == 1 && nchannels_dst == 1 &&
+                nsamples_x == 1 && nsamples_dst == 1 && nsamples_or_ntokens == 1) {
+            static const bool bf16_8load = [] {
+                const char * value = std::getenv("GGML_CUDA_MMV_BF16_8LOAD");
+                return !value || strcmp(value, "0") != 0;
+            }();
+            if (bf16_8load) {
+                mul_mat_vec_bf16_8load<<<dim3(nrows), dim3(warp_size, 1), 0, stream>>>(x, y, dst, ncols, stride_row);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
+    }
 
     const int nbytes_shared = warp_size*sizeof(float) + (has_fusion ? warp_size*sizeof(float) : 0);
     const dim3 block_nums(nrows, nchannels_dst, nsamples_or_ntokens);

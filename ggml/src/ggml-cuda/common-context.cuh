@@ -250,6 +250,24 @@ struct ggml_backend_cuda_context {
         std::vector<retired_buf> retired;        // outgrown buffers, freed at teardown (captured graphs may still use them)
     } tq_rot_cache;
 
+    // Single-slot grow-only persistent q8_1 caches (main stream, per graph epoch).
+    // Complements upstream's RMS_NORM->MUL convert scratch by caching repeated quantize_row_q8_1
+    // (MMVQ) and quantize_mmq_q8_1 (MMQ) across Q/K/V, Gate/Up, and non-RMS_NORM producers.
+    struct {
+        char *              ptr  = nullptr;
+        size_t              cap  = 0;
+        int                 dev  = -1;
+        const ggml_tensor * src1 = nullptr;
+        const void *        data = nullptr;
+        uint64_t            epoch = 0;
+        size_t              size = 0;
+        int64_t             ne10 = 0, ne11 = 0, ne12 = 0, ne13 = 0;
+        int64_t             s11 = 0, s12 = 0, s13 = 0, ne10_padded = 0;
+        ggml_type           src1_type = GGML_TYPE_COUNT;
+        int                 ds_layout = -1;      // -1 for MMVQ, mmq_q8_1_ds_layout for MMQ
+        std::vector<retired_buf> retired;
+    } q8_cache, mmq_q8_cache;
+
     // Per-expert address tables for the MoE weight indirection (see tq_build_expert_table). One
     // entry per expert tensor, built on first use and kept for the life of the context: a captured
     // graph replays kernels that read this exact address, so it cannot be pool memory and cannot be

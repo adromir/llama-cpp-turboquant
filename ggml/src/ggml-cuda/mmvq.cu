@@ -321,6 +321,13 @@ static constexpr __host__ __device__ int get_mmvq_mmid_max_batch_rdna4(ggml_type
         case GGML_TYPE_Q5_K:    return 5;
         case GGML_TYPE_Q6_K:    return 5;
         case GGML_TYPE_Q8_0:    return 7;
+        case GGML_TYPE_Q4_0_ROCMFP4_FAST: return 7;
+        case GGML_TYPE_Q4_0_ROCMI4:       return 7;
+        case GGML_TYPE_Q8_0_ROCMFPX:      return 7;
+        case GGML_TYPE_Q4_0_ROCMFP4:      return 5;
+        case GGML_TYPE_Q6_0_ROCMFPX:      return 5;
+        case GGML_TYPE_Q3_0_ROCMFPX:      return 5;
+        case GGML_TYPE_Q2_0_ROCMFPX:      return 5;
         default:                return MMVQ_MAX_BATCH_SIZE;
     }
 }
@@ -586,6 +593,8 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
                 case GGML_TYPE_Q4_0_ROCMFP4:
                 case GGML_TYPE_Q4_0_ROCMFP4_FAST:
                 case GGML_TYPE_Q4_0_ROCMI4:
+                case GGML_TYPE_Q2_0_ROCMFPX:
+                case GGML_TYPE_Q3_0_ROCMFPX:
                 case GGML_TYPE_Q8_0_ROCMFPX:
                 case GGML_TYPE_Q6_0_ROCMFPX:
                 case GGML_TYPE_Q2_K:
@@ -1857,12 +1866,55 @@ void ggml_cuda_mul_mat_vec_q(
             ne10_padded, ne11, ne12, ne13, stream);
         src1_q8_1_d = src1_q8_1.get();
     } else if (src1_q8_1_d == nullptr) {
-        src1_q8_1.alloc(ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
+        const size_t nbytes_q8_1 = (size_t) ne13 * ne12 * ne11 * ne10_padded * sizeof(block_q8_1) / QK8_1;
         const int64_t s11 = src1->nb[1] / ts_src1;
         const int64_t s12 = src1->nb[2] / ts_src1;
         const int64_t s13 = src1->nb[3] / ts_src1;
-        quantize_row_q8_1_cuda(src1->data, src1->type, src1_q8_1.get(), ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
-        src1_q8_1_d = src1_q8_1.get();
+        const ggml_tensor * src1_root = src1;
+        while (src1_root->view_src != nullptr) {
+            src1_root = src1_root->view_src;
+        }
+        static const bool q8cache_disabled = getenv("GGML_CUDA_Q8CACHE") != nullptr && atoi(getenv("GGML_CUDA_Q8CACHE")) == 0;
+        auto & rc = ctx.q8_cache;
+        const bool cacheable = !q8cache_disabled && ctx.curr_stream_no == 0 && nbytes_q8_1 <= (4u << 20);
+        if (cacheable && rc.epoch == ctx.graph_epoch && rc.src1 == src1_root && rc.data == src1->data &&
+            rc.src1_type == src1->type && rc.ds_layout == -1 && rc.size == nbytes_q8_1 && rc.dev == ctx.device &&
+            rc.ne10 == ne10 && rc.ne11 == ne11 && rc.ne12 == ne12 && rc.ne13 == ne13 &&
+            rc.s11 == s11 && rc.s12 == s12 && rc.s13 == s13 && rc.ne10_padded == ne10_padded) {
+            src1_q8_1_d = rc.ptr;
+        } else {
+            char * dst_q8 = nullptr;
+            if (cacheable) {
+                if (rc.dev != ctx.device || rc.cap < nbytes_q8_1) {
+                    if (rc.ptr != nullptr) {
+                        rc.retired.push_back({ rc.ptr, rc.cap, rc.dev });
+                    }
+                    CUDA_CHECK(ggml_cuda_device_malloc((void **) &rc.ptr, nbytes_q8_1, ctx.device));
+                    rc.cap = nbytes_q8_1;
+                    rc.dev = ctx.device;
+                }
+                dst_q8         = rc.ptr;
+                rc.src1        = src1_root;
+                rc.data        = src1->data;
+                rc.src1_type   = src1->type;
+                rc.ds_layout   = -1;
+                rc.epoch       = ctx.graph_epoch;
+                rc.size        = nbytes_q8_1;
+                rc.ne10        = ne10;
+                rc.ne11        = ne11;
+                rc.ne12        = ne12;
+                rc.ne13        = ne13;
+                rc.s11         = s11;
+                rc.s12         = s12;
+                rc.s13         = s13;
+                rc.ne10_padded = ne10_padded;
+            } else {
+                src1_q8_1.alloc(nbytes_q8_1);
+                dst_q8 = src1_q8_1.get();
+            }
+            quantize_row_q8_1_cuda(src1->data, src1->type, dst_q8, ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+            src1_q8_1_d = dst_q8;
+        }
     }
 
     const int64_t s01 = src0->nb[1] / ts_src0;

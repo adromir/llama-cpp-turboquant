@@ -3,11 +3,13 @@
 #include "fusion.cuh"
 #include "graph.cuh"
 #include "binbcast.cuh"
+#include "cpy-batch.cuh"
 #include "dsv4-hc.cuh"
 #include "fp8.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
 #include "mm.cuh"
+#include "mmb.cuh"
 #include "mmq-few.cuh"
 #include "mmvf.cuh"
 #include "mmvq.cuh"
@@ -2022,6 +2024,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
 
     ggml_tensor * node = cgraph->nodes[i];
 
+    if (node->op == GGML_OP_CPY && cuda_ctx->stream_context().concurrent_events.empty()) {
+        const int taken = ggml_cuda_cpy_batch(*cuda_ctx, cgraph, i);
+        if (taken >= 2) {
+            return taken - 1;
+        }
+    }
+
     if (node->op == GGML_OP_GET_ROWS) {
         if (int n = ggml_cuda_try_fuse_ssm_conv_hist(cuda_ctx, cgraph, i)) {
             return n;
@@ -2427,6 +2436,15 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 fusion_data.prec_src1  = ggml_prec_get_src(up, 1);
 
                 ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
+                fused_mul_mat_vec = true;
+                fused_node_count  = 3;
+                break;
+            }
+
+            if (ids != nullptr && !ggml_get_src_scale(up, 0) && !ggml_get_src_scale(gate, 0) &&
+                    ggml_get_glu_op(glu) == GGML_GLU_OP_SWIGLU &&
+                    ggml_cuda_mmb_supported_glu(gate->src[0], src0, src1, ids, glu)) {
+                ggml_cuda_mul_mat_id_mmb_glu(*cuda_ctx, gate->src[0], src0, src1, ids, glu);
                 fused_mul_mat_vec = true;
                 fused_node_count  = 3;
                 break;

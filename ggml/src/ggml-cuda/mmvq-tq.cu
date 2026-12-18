@@ -2245,6 +2245,15 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
 
     if (use_dp4a) {
         // int8 dp4a path: TQ4_1S, and TQ3_1S on HIP
+#if defined(GGML_CUDA_USE_WMMA)
+        if (ncols_dst > 8 && fp16_mma_hardware_available(cc)) {
+            // Large prefill: Fused Tensor Core (WMMA) path directly on WHT-rotated f32 (skip unused q8_1)
+            ggml_cuda_pool_alloc<float> act_fallback(ctx.pool(id));
+            const float * act_ptr = tq_prerotate_activation_cached(ctx, src1, src1_d, n_total_elements, act_fallback);
+            launch_tq4_1s_wmma(src0_d, act_ptr, dst_d, ncols_x, nrows_x, ncols_dst, ncols_x, nrows_x, stream);
+            return;
+        }
+#endif
         ggml_cuda_pool_alloc<block_q8_1> q8_1_fallback(ctx.pool(id));
         const block_q8_1 * q8_1_ptr = tq_prerotate_q8_1_cached(ctx, src1, src1_d, n_total_elements, q8_1_fallback);
 
@@ -2274,35 +2283,19 @@ void ggml_cuda_mul_mat_tq(ggml_backend_cuda_context & ctx,
             }
             #undef TQ_LAUNCH_DENSE_DP4A
         } else {
-#if defined(GGML_CUDA_USE_WMMA)
-            if (fp16_mma_hardware_available(cc)) {
-                // Large prefill: Fused Tensor Core (WMMA) path
-                ggml_cuda_pool_alloc<float> act_buf(ctx.pool(id), n_total_elements);
-                {
-                    const int n_total_blocks = n_total_elements / 32;
-                    const int wpb = 4;
-                    const dim3 block(32, wpb);
-                    const dim3 grid((n_total_blocks + wpb - 1) / wpb);
-                    tq_prerotate_activation<<<grid, block, 0, stream>>>(src1_d, act_buf.get(), n_total_elements);
-                }
-                launch_tq4_1s_wmma(src0_d, act_buf.get(), dst_d, ncols_x, nrows_x, ncols_dst, ncols_x, nrows_x, stream);
-            } else
-#endif
-            {
-                for (int j = 0; j < ncols_dst; j += 8) {
-                    const int batch = min(8, ncols_dst - j);
-                    const block_q8_1 * q8_j = q8_1_ptr + j * stride_col_y;
-                    float * dst_j = dst_d + j * nrows_x;
-                    switch (batch) {
-                        case 1: launch_tq4_1s_multi<1>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 2: launch_tq4_1s_multi<2>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 3: launch_tq4_1s_multi<3>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 4: launch_tq4_1s_multi<4>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 5: launch_tq4_1s_multi<5>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 6: launch_tq4_1s_multi<6>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 7: launch_tq4_1s_multi<7>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                        case 8: launch_tq4_1s_multi<8>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
-                    }
+            for (int j = 0; j < ncols_dst; j += 8) {
+                const int batch = min(8, ncols_dst - j);
+                const block_q8_1 * q8_j = q8_1_ptr + j * stride_col_y;
+                float * dst_j = dst_d + j * nrows_x;
+                switch (batch) {
+                    case 1: launch_tq4_1s_multi<1>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 2: launch_tq4_1s_multi<2>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 3: launch_tq4_1s_multi<3>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 4: launch_tq4_1s_multi<4>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 5: launch_tq4_1s_multi<5>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 6: launch_tq4_1s_multi<6>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 7: launch_tq4_1s_multi<7>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
+                    case 8: launch_tq4_1s_multi<8>(src0_d, q8_j, dst_j, ncols_x, nrows_x, stride_col_y, stride_col_dst, stream); break;
                 }
             }
         }
@@ -2478,20 +2471,14 @@ void ggml_cuda_mul_mat_tq4_1s_cublas(ggml_backend_cuda_context & ctx,
 // stays as rotated-domain centroids). Env-gated by GGML_TQ_MMQ. src1/dst assumed contiguous f32
 // with ne10 % QK_TQ4_1S == 0 (checked by the caller's tq_fast_path_ok).
 static void ggml_cuda_mul_mat_tq_mmq_impl(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    cudaStream_t stream = ctx.stream();
+    const int64_t n_act = ggml_nelements(src1);   // contiguous f32
 
-    const int64_t n_act    = ggml_nelements(src1);   // contiguous f32
-    const int64_t n_blocks = n_act / 32;             // 32-elem WHT blocks along ne0
-
-    ggml_cuda_pool_alloc<float> act_buf(ctx.pool(), n_act);
-
-    const dim3 block(32, MMVQ_TQ_NWARPS);
-    const dim3 grid((n_blocks + MMVQ_TQ_NWARPS - 1) / MMVQ_TQ_NWARPS);
-    tq_prerotate_activation<<<grid, block, 0, stream>>>((const float *) src1->data, act_buf.get(), (int) n_act);
+    ggml_cuda_pool_alloc<float> act_fallback(ctx.pool());
+    const float * act_ptr = tq_prerotate_activation_cached(ctx, src1, (const float *) src1->data, (int) n_act, act_fallback);
 
     // Shallow tensor over the rotated activation (same shape/strides, still contiguous f32).
     ggml_tensor src1_rot = *src1;
-    src1_rot.data = act_buf.get();
+    src1_rot.data = (void *) act_ptr;
 
     ggml_cuda_mul_mat_q(ctx, src0, &src1_rot, nullptr, dst);
 }
@@ -2519,20 +2506,14 @@ void ggml_cuda_mul_mat_tq3_1s_mmq(ggml_backend_cuda_context & ctx, const ggml_te
 // the int8-centroid load_tiles differ (selected from src0->type).
 static void ggml_cuda_mul_mat_id_tq_mmq_impl(ggml_backend_cuda_context & ctx, const ggml_tensor * src0,
                                              const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
-    cudaStream_t stream = ctx.stream();
+    const int64_t n_act = ggml_nelements(src1);   // contiguous f32
 
-    const int64_t n_act    = ggml_nelements(src1);   // contiguous f32
-    const int64_t n_blocks = n_act / 32;             // 32-elem WHT blocks along ne0
-
-    ggml_cuda_pool_alloc<float> act_buf(ctx.pool(), n_act);
-
-    const dim3 block(32, MMVQ_TQ_NWARPS);
-    const dim3 grid((n_blocks + MMVQ_TQ_NWARPS - 1) / MMVQ_TQ_NWARPS);
-    tq_prerotate_activation<<<grid, block, 0, stream>>>((const float *) src1->data, act_buf.get(), (int) n_act);
+    ggml_cuda_pool_alloc<float> act_fallback(ctx.pool());
+    const float * act_ptr = tq_prerotate_activation_cached(ctx, src1, (const float *) src1->data, (int) n_act, act_fallback);
 
     // Shallow tensor over the rotated activation (same shape/strides, still contiguous f32).
     ggml_tensor src1_rot = *src1;
-    src1_rot.data = act_buf.get();
+    src1_rot.data = (void *) act_ptr;
 
     ggml_cuda_mul_mat_q(ctx, src0, &src1_rot, ids, dst);
 }

@@ -184,13 +184,17 @@ static __global__ void flash_attn_ext_vec(
     constexpr int lut_stride = n_centroids_lut > 0 ? n_centroids_lut + 1 : 1;
     __shared__ half turbo_lut[n_centroids_lut > 0 ? D : 1][lut_stride];
 
-    // turbo5/turbo6 V: the 32/64-entry centroid table lives in __constant__ memory, which
-    // serializes a warp's lookups over every distinct index (up to 32-way). Stage it in shared
-    // memory once per block instead: at most a 2-way bank conflict, and the same c[idx] * norm
-    // products, so results are unchanged. Used by the f32 V path below (CUDA).
+    // Stage turbo V centroid table in LDS once per block (avoids __constant__ serialization).
     constexpr bool V_is_turbo56 = type_V == GGML_TYPE_TURBO5_0 || type_V == GGML_TYPE_TURBO6_0;
     constexpr int  n_turbo56_V  = type_V == GGML_TYPE_TURBO6_0 ? 64 : (type_V == GGML_TYPE_TURBO5_0 ? 32 : 1);
-#ifndef V_DOT2_F32_F16_AVAILABLE
+#ifdef V_DOT2_F32_F16_AVAILABLE
+    constexpr int  n_turbo_V_h  = type_V == GGML_TYPE_TURBO6_0 ? 64 :
+                                  type_V == GGML_TYPE_TURBO5_0 ? 32 :
+                                  type_V == GGML_TYPE_TURBO4_0 ? 16 :
+                                  type_V == GGML_TYPE_TURBO3_0 ?  8 :
+                                  type_V == GGML_TYPE_TURBO2_0 ?  4 : 1;
+    __shared__ half turbo_V_tab_h[n_turbo_V_h];
+#else
     __shared__ float turbo56_V_tab[n_turbo56_V];
 #endif // V_DOT2_F32_F16_AVAILABLE
 
@@ -356,7 +360,19 @@ static __global__ void flash_attn_ext_vec(
         __syncthreads();
     }
 
-#ifndef V_DOT2_F32_F16_AVAILABLE
+#ifdef V_DOT2_F32_F16_AVAILABLE
+    if constexpr (V_is_turbo) {
+        const float * v_cent_ptr = (type_V == GGML_TYPE_TURBO6_0) ? TURBO6_CENTROIDS :
+                                   (type_V == GGML_TYPE_TURBO5_0) ? TURBO5_CENTROIDS :
+                                   (type_V == GGML_TYPE_TURBO4_0) ? TURBO_CENTROIDS_4BIT :
+                                   (type_V == GGML_TYPE_TURBO3_0) ? TURBO_CENTROIDS_3BIT :
+                                                                    TURBO_CENTROIDS_2BIT;
+        for (int i = tid; i < n_turbo_V_h; i += nthreads) {
+            turbo_V_tab_h[i] = __float2half(v_cent_ptr[i]);
+        }
+        __syncthreads();
+    }
+#else
     if constexpr (V_is_turbo56) {
         for (int i = tid; i < n_turbo56_V; i += nthreads) {
             turbo56_V_tab[i] = type_V == GGML_TYPE_TURBO6_0 ? TURBO6_CENTROIDS[i] : TURBO5_CENTROIDS[i];
@@ -395,7 +411,7 @@ static __global__ void flash_attn_ext_vec(
                 float sum;
                 if constexpr (n_centroids_lut > 0 && ncols == 1 && type_K == GGML_TYPE_TURBO3_0) {
                     // LUT scoring: 8 elements per iteration (2 qs bytes + 1 signs byte)
-                    const block_turbo3_0 * K_turbo = (const block_turbo3_0 *)(K + i_KQ*s11);
+                    const block_turbo3_0 * K_turbo = (const block_turbo3_0 *)(K_row);
                     sum = 0.0f;
                     float norm = 0.0f;
                     int prev_ib = -1;
@@ -427,7 +443,7 @@ static __global__ void flash_attn_ext_vec(
                     sum += block_sum * norm;
                 } else if constexpr (n_centroids_lut > 0 && ncols == 1 && type_K == GGML_TYPE_TURBO2_0) {
                     // LUT scoring for turbo2: 8 elements per iteration (2 qs bytes, no signs)
-                    const block_turbo2_0 * K_turbo = (const block_turbo2_0 *)(K + i_KQ*s11);
+                    const block_turbo2_0 * K_turbo = (const block_turbo2_0 *)(K_row);
                     sum = 0.0f;
                     float norm = 0.0f;
                     int prev_ib = -1;
@@ -458,7 +474,7 @@ static __global__ void flash_attn_ext_vec(
                     sum += block_sum * norm;
                 } else if constexpr (n_centroids_lut > 0 && ncols == 1 && type_K == GGML_TYPE_TURBO4_0) {
                     // LUT scoring for turbo4: 8 elements per iteration (4 qs bytes, 4-bit nibbles)
-                    const block_turbo4_0 * K_turbo = (const block_turbo4_0 *)(K + i_KQ*s11);
+                    const block_turbo4_0 * K_turbo = (const block_turbo4_0 *)(K_row);
                     sum = 0.0f;
                     float norm = 0.0f;
                     int prev_ib = -1;
@@ -554,48 +570,143 @@ static __global__ void flash_attn_ext_vec(
             const char * V_row = V + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*s21 : k*s21);
 
 #ifdef V_DOT2_F32_F16_AVAILABLE
-            half2 KQ_k[ncols];
-#pragma unroll
-            for (int j = 0; j < ncols; ++j) {
-                if constexpr (V_is_turbo) {
-                    const float kq_val = __shfl_sync(GGML_CUDA_WARP_MASK, KQ_reg[j], k0 + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V), WARP_SIZE);
-                    KQ_k[j] = make_half2(__float2half(kq_val), __float2half(kq_val));
-                } else {
-                    KQ_k[j] = __half2half2(KQ[j*nthreads + k]);
-                }
-            }
-
-            // Sparse V: skip V dequant if all attention weights for this position are negligible.
-            // Compiled out for plain f16/bf16 V where loads are cheap; enabled for quantized and turbo V.
-            if constexpr (!V_is_unquantized || V_is_turbo) {
+            if constexpr (V_is_turbo) {
+                static_assert(V_rows_per_thread == 4);
+                float KQ_f[ncols];
                 bool dominated = true;
 #pragma unroll
                 for (int j = 0; j < ncols; ++j) {
-                    if (__hgt(__low2half(KQ_k[j]), sparse_v_threshold_h)) { dominated = false; break; }
+                    KQ_f[j] = __shfl_sync(GGML_CUDA_WARP_MASK, KQ_reg[j], k0 + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V), WARP_SIZE);
+                    if (KQ_f[j] >= sparse_v_threshold_f) { dominated = false; }
                 }
                 if (dominated) { continue; }
-            }
 
+                int prev_ib = -1;
+                half2 KQ_kn[ncols];
 #pragma unroll
-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
-                half2 tmp[V_rows_per_thread/2];
-                if constexpr (type_V == GGML_TYPE_BF16) {
-                    float2 tmp_f[V_rows_per_thread/2];
-                    dequantize_V(V_row, tmp_f,
-                        2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+                for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+                    const int i0 = 2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread;
+                    const int ib = i0 / QK_TURBO3;
+                    const int j0 = i0 % QK_TURBO3;
+
+                    half2 v01, v23;
+                    if constexpr (type_V == GGML_TYPE_TURBO4_0) {
+                        const block_turbo4_0 * vb = (const block_turbo4_0 *) V_row;
+                        if (ib != prev_ib) {
+                            prev_ib = ib;
+                            const float norm = __half2float(ggml_cuda_ldcs(&vb[ib].norm));
 #pragma unroll
-                    for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
-                        tmp[i_VKQ_1] = __float22half2_rn(tmp_f[i_VKQ_1]);
+                            for (int j = 0; j < ncols; ++j) { KQ_kn[j] = __float2half2_rn(KQ_f[j] * norm); }
+                        }
+                        const uint16_t qs_word = ggml_cuda_ldcs((const uint16_t *) &vb[ib].qs[j0 / 2]);
+                        v01 = make_half2(turbo_V_tab_h[(qs_word >>  0) & 0xF], turbo_V_tab_h[(qs_word >>  4) & 0xF]);
+                        v23 = make_half2(turbo_V_tab_h[(qs_word >>  8) & 0xF], turbo_V_tab_h[(qs_word >> 12) & 0xF]);
+                    } else if constexpr (type_V == GGML_TYPE_TURBO3_0) {
+                        const block_turbo3_0 * vb = (const block_turbo3_0 *) V_row;
+                        if (ib != prev_ib) {
+                            prev_ib = ib;
+                            const float norm = __half2float(ggml_cuda_ldcs(&vb[ib].norm));
+#pragma unroll
+                            for (int j = 0; j < ncols; ++j) { KQ_kn[j] = __float2half2_rn(KQ_f[j] * norm); }
+                        }
+                        const uint8_t  qs_byte  = ggml_cuda_ldcs(&vb[ib].qs[j0 / 4]);
+                        const uint8_t  sgn_byte = ggml_cuda_ldcs(&vb[ib].signs[j0 / 8]);
+                        const uint32_t sgn_bits = (uint32_t) sgn_byte >> (j0 % 8);
+                        v01 = make_half2(
+                            turbo_V_tab_h[((qs_byte >> 0) & 0x3) | (((sgn_bits >> 0) & 0x1) << 2)],
+                            turbo_V_tab_h[((qs_byte >> 2) & 0x3) | (((sgn_bits >> 1) & 0x1) << 2)]);
+                        v23 = make_half2(
+                            turbo_V_tab_h[((qs_byte >> 4) & 0x3) | (((sgn_bits >> 2) & 0x1) << 2)],
+                            turbo_V_tab_h[((qs_byte >> 6) & 0x3) | (((sgn_bits >> 3) & 0x1) << 2)]);
+                    } else if constexpr (type_V == GGML_TYPE_TURBO2_0) {
+                        const block_turbo2_0 * vb = (const block_turbo2_0 *) V_row;
+                        if (ib != prev_ib) {
+                            prev_ib = ib;
+                            const float norm = __half2float(ggml_cuda_ldcs(&vb[ib].norm));
+#pragma unroll
+                            for (int j = 0; j < ncols; ++j) { KQ_kn[j] = __float2half2_rn(KQ_f[j] * norm); }
+                        }
+                        const uint8_t qs_byte = ggml_cuda_ldcs(&vb[ib].qs[j0 / 4]);
+                        v01 = make_half2(turbo_V_tab_h[(qs_byte >> 0) & 0x3], turbo_V_tab_h[(qs_byte >> 2) & 0x3]);
+                        v23 = make_half2(turbo_V_tab_h[(qs_byte >> 4) & 0x3], turbo_V_tab_h[(qs_byte >> 6) & 0x3]);
+                    } else if constexpr (type_V == GGML_TYPE_TURBO6_0) {
+                        const block_turbo6_0 * vb = (const block_turbo6_0 *) V_row;
+                        if (ib != prev_ib) {
+                            prev_ib = ib;
+                            const float norm = __half2float(ggml_cuda_ldcs(&vb[ib].norm));
+#pragma unroll
+                            for (int j = 0; j < ncols; ++j) { KQ_kn[j] = __float2half2_rn(KQ_f[j] * norm); }
+                        }
+                        const uint16_t qs_word = ggml_cuda_ldcs((const uint16_t *) &vb[ib].qs[j0 / 2]);
+                        const uint8_t  qh      = ggml_cuda_ldcs(&vb[ib].qh[j0 / 4]);
+                        v01 = make_half2(
+                            turbo_V_tab_h[((qs_word >>  0) & 0xF) | (((qh >> 0) & 0x3) << 4)],
+                            turbo_V_tab_h[((qs_word >>  4) & 0xF) | (((qh >> 2) & 0x3) << 4)]);
+                        v23 = make_half2(
+                            turbo_V_tab_h[((qs_word >>  8) & 0xF) | (((qh >> 4) & 0x3) << 4)],
+                            turbo_V_tab_h[((qs_word >> 12) & 0xF) | (((qh >> 6) & 0x3) << 4)]);
+                    } else { // GGML_TYPE_TURBO5_0
+                        const block_turbo5_0 * vb = (const block_turbo5_0 *) V_row;
+                        if (ib != prev_ib) {
+                            prev_ib = ib;
+                            const float norm = __half2float(ggml_cuda_ldcs(&vb[ib].norm));
+#pragma unroll
+                            for (int j = 0; j < ncols; ++j) { KQ_kn[j] = __float2half2_rn(KQ_f[j] * norm); }
+                        }
+                        const uint16_t qs_word = ggml_cuda_ldcs((const uint16_t *) &vb[ib].qs[j0 / 2]);
+                        const uint8_t  sg      = ggml_cuda_ldcs(&vb[ib].qh[j0 / 8]) >> (j0 % 8);
+                        v01 = make_half2(
+                            turbo_V_tab_h[turbo5_sm_to_code((qs_word >>  0) & 0xF, (sg >> 0) & 0x1)],
+                            turbo_V_tab_h[turbo5_sm_to_code((qs_word >>  4) & 0xF, (sg >> 1) & 0x1)]);
+                        v23 = make_half2(
+                            turbo_V_tab_h[turbo5_sm_to_code((qs_word >>  8) & 0xF, (sg >> 2) & 0x1)],
+                            turbo_V_tab_h[turbo5_sm_to_code((qs_word >> 12) & 0xF, (sg >> 3) & 0x1)]);
                     }
-                } else {
-                    dequantize_V(V_row, tmp,
-                        2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
-                }
-#pragma unroll
-                for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
 #pragma unroll
                     for (int j = 0; j < ncols; ++j) {
-                        VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1] += tmp[i_VKQ_1]*KQ_k[j];
+                        VKQ[j][i_VKQ_0/nthreads_V + 0] += v01 * KQ_kn[j];
+                        VKQ[j][i_VKQ_0/nthreads_V + 1] += v23 * KQ_kn[j];
+                    }
+                }
+            } else {
+                half2 KQ_k[ncols];
+#pragma unroll
+                for (int j = 0; j < ncols; ++j) {
+                    KQ_k[j] = __half2half2(KQ[j*nthreads + k]);
+                }
+
+                // Sparse V: skip V dequant if all attention weights for this position are negligible.
+                // Compiled out for plain f16/bf16 V where loads are cheap; enabled for quantized V.
+                if constexpr (!V_is_unquantized) {
+                    bool dominated = true;
+#pragma unroll
+                    for (int j = 0; j < ncols; ++j) {
+                        if (__hgt(__low2half(KQ_k[j]), sparse_v_threshold_h)) { dominated = false; break; }
+                    }
+                    if (dominated) { continue; }
+                }
+
+#pragma unroll
+                for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+                    half2 tmp[V_rows_per_thread/2];
+                    if constexpr (type_V == GGML_TYPE_BF16) {
+                        float2 tmp_f[V_rows_per_thread/2];
+                        dequantize_V(V_row, tmp_f,
+                            2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+#pragma unroll
+                        for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+                            tmp[i_VKQ_1] = __float22half2_rn(tmp_f[i_VKQ_1]);
+                        }
+                    } else {
+                        dequantize_V(V_row, tmp,
+                            2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+                    }
+#pragma unroll
+                    for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+#pragma unroll
+                        for (int j = 0; j < ncols; ++j) {
+                            VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1] += tmp[i_VKQ_1]*KQ_k[j];
+                        }
                     }
                 }
             }
@@ -624,7 +735,7 @@ static __global__ void flash_attn_ext_vec(
             // per-element norm multiply.  centroid[idx]*norm is computed 8/4/16 times
             // (once per centroid) instead of D times (once per element).
             if constexpr (type_V == GGML_TYPE_TURBO3_0) {
-                const block_turbo3_0 * vb = (const block_turbo3_0 *)(V + k*s21);
+                const block_turbo3_0 * vb = (const block_turbo3_0 *) V_row;
                 int prev_ib = -1;
                 float sc[8];
 #pragma unroll
@@ -659,7 +770,7 @@ static __global__ void flash_attn_ext_vec(
                     }
                 }
             } else if constexpr (type_V == GGML_TYPE_TURBO2_0) {
-                const block_turbo2_0 * vb = (const block_turbo2_0 *)(V + k*s21);
+                const block_turbo2_0 * vb = (const block_turbo2_0 *) V_row;
                 int prev_ib = -1;
                 float sc[4];
 
@@ -693,7 +804,7 @@ static __global__ void flash_attn_ext_vec(
                 }
             } else if constexpr (type_V == GGML_TYPE_TURBO4_0) {
                 static_assert(V_rows_per_thread == 4);
-                const block_turbo4_0 * vb = (const block_turbo4_0 *)(V + k*s21);
+                const block_turbo4_0 * vb = (const block_turbo4_0 *) V_row;
                 int prev_ib = -1;
                 float sc[16];
 
@@ -737,7 +848,7 @@ static __global__ void flash_attn_ext_vec(
 
                     float v[4];
                     if constexpr (type_V == GGML_TYPE_TURBO6_0) {
-                        const block_turbo6_0 * vb = (const block_turbo6_0 *)(V + k*s21);
+                        const block_turbo6_0 * vb = (const block_turbo6_0 *) V_row;
                         const float   norm = __half2float(vb[ib].norm);
                         const uint8_t qs0  = vb[ib].qs[j0 / 2];     // low nibbles of j0, j0+1
                         const uint8_t qs1  = vb[ib].qs[j0 / 2 + 1]; // low nibbles of j0+2, j0+3
@@ -747,7 +858,7 @@ static __global__ void flash_attn_ext_vec(
                         v[2] = turbo56_V_tab[((qs1 >> 0) & 0xF) | (((qh >> 4) & 0x3) << 4)] * norm;
                         v[3] = turbo56_V_tab[((qs1 >> 4) & 0xF) | (((qh >> 6) & 0x3) << 4)] * norm;
                     } else {
-                        const block_turbo5_0 * vb = (const block_turbo5_0 *)(V + k*s21);
+                        const block_turbo5_0 * vb = (const block_turbo5_0 *) V_row;
                         const float   norm = __half2float(vb[ib].norm);
                         const uint8_t qs0  = vb[ib].qs[j0 / 2];     // magnitudes of j0, j0+1
                         const uint8_t qs1  = vb[ib].qs[j0 / 2 + 1]; // magnitudes of j0+2, j0+3
@@ -770,7 +881,7 @@ static __global__ void flash_attn_ext_vec(
 #pragma unroll
                 for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
                     float2 tmp[V_rows_per_thread/2];
-                    dequantize_V(V + k*s21, tmp,
+                    dequantize_V(V_row, tmp,
                         2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
 #pragma unroll
                     for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {

@@ -606,13 +606,13 @@ static __device__ __forceinline__ float vec_dot_rocmfp4_fast_q8_1(
 }
 
 static __device__ __forceinline__ int2 rocmi4_unpack_signed_nibbles(const int q4) {
-    int even = q4 & 0x0F0F0F0F;
-    int odd  = (q4 >> 4) & 0x0F0F0F0F;
-    const int se = even & 0x08080808;
-    const int so = odd  & 0x08080808;
-    even |= (se << 1) | (se << 2) | (se << 3) | (se << 4);
-    odd  |= (so << 1) | (so << 2) | (so << 3) | (so << 4);
-    return make_int2(even, odd);
+    uint32_t even = (uint32_t) q4 & 0x0F0F0F0Fu;
+    uint32_t odd  = ((uint32_t) q4 >> 4) & 0x0F0F0F0Fu;
+    const uint32_t se = even & 0x08080808u;
+    const uint32_t so = odd  & 0x08080808u;
+    even |= ((se << 4) - se) << 1;
+    odd  |= ((so << 4) - so) << 1;
+    return make_int2((int) even, (int) odd);
 }
 
 static __device__ __forceinline__ float vec_dot_rocmi4_q8_1(
@@ -624,13 +624,16 @@ static __device__ __forceinline__ float vec_dot_rocmi4_q8_1(
     int sumi = 0;
 #pragma unroll
     for (int l = 0; l < VDR_ROCMI4_Q8_1_MMVQ; ++l) {
-        const int aux_q4 = rocmfp4_get_qs_i32(bq4->qs, iqs + l);
-        const int2 v = rocmi4_unpack_signed_nibbles(aux_q4);
-        sumi = ggml_cuda_dp4a(v.x, q8[l + 0], sumi);
-        sumi = ggml_cuda_dp4a(v.y, q8[l + 4], sumi);
+        // Two's-complement 4-bit signed nibble q equals (q ^ 8) - 8; subtract 8*s8 once per block.
+        const int aux_q4 = rocmfp4_get_qs_i32(bq4->qs, iqs + l) ^ 0x88888888;
+        const int vi0    = (aux_q4 >> 0) & 0x0F0F0F0F;
+        const int vi1    = (aux_q4 >> 4) & 0x0F0F0F0F;
+        sumi = ggml_cuda_dp4a(vi0, q8[l + 0], sumi);
+        sumi = ggml_cuda_dp4a(vi1, q8[l + 4], sumi);
     }
 
-    return __low2float(bq8_1->ds) * rocmfpx_ue4m3_to_fp32_finite(bq4->e) * sumi;
+    const float2 ds8f = __half22float2(bq8_1->ds);
+    return rocmfpx_ue4m3_to_fp32_finite(bq4->e) * (sumi * ds8f.x - (8*VDR_ROCMI4_Q8_1_MMVQ/QI_ROCMI4) * ds8f.y);
 }
 
 static __device__ __forceinline__ float vec_dot_rocmfpx_fp3_q8_1(

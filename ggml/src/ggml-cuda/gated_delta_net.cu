@@ -1,5 +1,6 @@
 #include "gated_delta_net.cuh"
 #include "gated-delta-net-mma.cuh"
+#include "gated_delta_net_chunked.cuh"
 #include "ggml-cuda/common-context.cuh"
 #include "ggml-cuda/common-launch.cuh"
 #include "ggml-cuda/common-reduce.cuh"
@@ -429,6 +430,51 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
     };
 }
 
+static bool ggml_cuda_gdn_chunked_eligible(int device, const ggml_tensor * dst) {
+    static const bool enabled = []() {
+        const char * env = getenv("GGML_CUDA_GDN_CHUNKED");
+        return env == nullptr || strcmp(env, "0") != 0;
+    }();
+    if (!enabled) {
+        return false;
+    }
+    const ggml_tensor * src_q = dst->src[0];
+    const ggml_tensor * src_v = dst->src[2];
+    const ggml_tensor * src_g = dst->src[3];
+    if (src_q->type != GGML_TYPE_F32 || dst->src[6] != nullptr || src_g->ne[0] != 1) {
+        return false;
+    }
+    const int64_t S_v      = src_v->ne[0];
+    const int64_t H        = src_v->ne[1];
+    const int64_t n_tokens = src_v->ne[2];
+    const int64_t neqk1    = src_q->ne[1];
+    const int     K        = ggml_get_op_params_i32(dst, 0);
+    if (K != 1 || n_tokens < 32 || src_q->ne[0] != S_v || src_v->ne[3] != src_q->ne[3]) {
+        return false;
+    }
+    if (S_v != 16 && S_v != 32 && S_v != 64 && S_v != 128) {
+        return false;
+    }
+    const int cc = ggml_cuda_info().devices[device].cc;
+    if (!(GGML_CUDA_CC_IS_RDNA4(cc) || GGML_CUDA_CC_IS_RDNA3(cc))) {
+        return false;
+    }
+    if (S_v == 128) {
+        const char * envb = getenv("GGML_CUDA_GDN_CHUNKED_BF16");
+        const bool want_bf16 = envb == nullptr || strcmp(envb, "0") != 0;
+        if (want_bf16) {
+            if (H % neqk1 != 0) {
+                return false;
+            }
+            const int64_t hg = H / neqk1;
+            if (hg != 1 && hg != 2 && hg != 3 && hg != 4 && hg != 6 && hg != 8) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache & cache) {
     const ggml_tensor * v = dst->src[2];
     if (v->ne[0] != 128 || dst->src[3]->ne[0] != 1 || ggml_get_op_params_i32(dst, 0) > 1 || dst->src[0]->type != GGML_TYPE_F32) {
@@ -437,6 +483,9 @@ bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor 
     if (dst->src[6] != nullptr) {
         // replay: with the stores the kernel runs all the tokens of the ubatch
         return cache.in_dst[0] != nullptr;
+    }
+    if (ggml_cuda_gdn_chunked_eligible(device, dst)) {
+        return false;
     }
     ggml_cuda_gdn_mma_args<float> args = ggml_cuda_gdn_mma_args_from_tensor<float>(dst);
     args.state_out = cache.data;
@@ -586,6 +635,29 @@ static void ggml_cuda_op_gated_delta_net_t(
                 sb1, sb2, sb3, neqk1, rq3, scale, state_slot_stride, K, rep, stream, /*prologue =*/ true);
         }
         return;
+    }
+
+    if constexpr (std::is_same_v<T, float>) {
+        if (ggml_cuda_gdn_chunked_eligible(ctx.device, dst)) {
+            float * state_d_ext = cache ? cache->data : nullptr;
+#if defined(GGML_USE_HIP) && defined(__HIP_PLATFORM_AMD__)
+            const int cc_ = ggml_cuda_info().devices[ctx.device].cc;
+            const char * envb = getenv("GGML_CUDA_GDN_CHUNKED_BF16");
+            const bool want_bf16 = (GGML_CUDA_CC_IS_RDNA4(cc_) || GGML_CUDA_CC_IS_RDNA3(cc_)) &&
+                S_v == 128 && (envb == nullptr || strcmp(envb, "0") != 0);
+            if (want_bf16) {
+                const bool bf16_ok = GGML_CUDA_CC_IS_RDNA4(cc_)
+                    ? ggml_cuda_op_gated_delta_net_chunked_bf16(ctx, dst, state_d_ext)
+                    : ggml_cuda_op_gated_delta_net_chunked_bf16_gfx11(ctx, dst, state_d_ext);
+                if (bf16_ok) {
+                    return;
+                }
+            } else
+#endif
+            if (ggml_cuda_op_gated_delta_net_chunked(ctx, dst, state_d_ext)) {
+                return;
+            }
+        }
     }
 
     if (!src_pend) {

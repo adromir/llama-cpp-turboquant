@@ -366,8 +366,10 @@ gdn_bf16_kkt_cuda(
             // stage X transposed for the next product. The two merges run on two waves against
             // the same scratch, so each owns 16 rows of it.
             GDN_STORE_ACC8_B16(s.TMP[blk * 16 + lo], 0, &X);
-            // fragT reads M column-wise below, so the merge results only need the row-major copy
-            __builtin_amdgcn_wave_barrier();
+        }
+        GDN_BAR();
+        for (int blk = warp; blk < 2; blk += GDN_BF16_KKT_NW) {
+            const int r0 = blk * 32;                            // 32-block origin
             gdn_v8f Y = (gdn_v8f) {0, 0, 0, 0, 0, 0, 0, 0};
             Y = gdn_mma(gdn_frag(&s.A[0][0], GDN_BF16_AP, r0 + 16, r0 + 16, lane),
                         gdn_frag(&s.TMP[0][0], 36, blk * 16, 0, lane), Y);
@@ -408,7 +410,7 @@ gdn_bf16_kkt_cuda(
         // ---- store: one row of the inverse is 64 bf16, contiguous in HBM --------------------
         {
             unsigned short * op = A_sc + ((int64_t) (c * GDN_BF16_BT) * H + hv) * GDN_BF16_BT
-                                      + (int64_t) nq * (GDN_BF16_BT * GDN_BF16_BT * H);
+                                      + (int64_t) nq * gridDim.x * (GDN_BF16_BT * GDN_BF16_BT * H);
             const size_t orow = (size_t) H * GDN_BF16_BT;
             for (int r = tid / 8; r < rows; r += GDN_BF16_KKT_NTHR / 8) {
                 const int c8 = (tid & 7) * 8;
@@ -563,7 +565,7 @@ gdn_bf16_scan_cuda(
         const int c0 = ci * GDN_BF16_BT, nval = min(GDN_BF16_BT, (int) n_tokens - c0);
         const int lim = nval - 1;
         const unsigned short * ag = A_sc + ((int64_t) c0 * H + h) * GDN_BF16_BT
-                                        + (int64_t) nq * (GDN_BF16_BT * GDN_BF16_BT * H);
+                                        + (int64_t) nq * nchunk * (GDN_BF16_BT * GDN_BF16_BT * H);
         const size_t ars = (size_t) H * GDN_BF16_BT;
         const float * qg = q + (int64_t) iq3 * sq3 + (int64_t) c0 * sq2 + hq * sq1;
         const size_t qrs = (size_t) sq2;   // token stride of q (permuted-safe)
